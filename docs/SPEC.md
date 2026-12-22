@@ -98,7 +98,8 @@ was, and a cache that cannot be written does not fail the command. A viewer
                               "sets": [SetUse], "values": {"engine": {"access": Slot}}}}
   }},
   "suggestions": [{"code": "unused_set", "set": "old", "message": "…"}],
-  "conformance": {"files": 80, "in_primitives": 10, "pending": 70, "debt": 27, "by_kind": {"program": 28}}
+  "conformance": {"files": 80, "in_primitives": 10, "in_legacy": 2, "pending": 68, "debt": 27,
+                  "by_kind": {"program": 28}, "legacy": 1, "legacy_debt": 14}
 }
 ```
 
@@ -118,8 +119,11 @@ was, and a cache that cannot be written does not fail the command. A viewer
 user brings through their own `use`, even when the host brings them too.
   `deviations`: values the own file decides against its sets. `used_by`: who
   uses a set (a host, or a user whose `own_sets` has it) and what each of them cuts below it.
-- `kind` ∈ `fact | policy | package | program | service | setting` (owned:
-  `fragment | effect`). `scope` ∈ `host | user | user@host`. `merge` ∈ `single`
+- `kind` ∈ `fact | policy | package | program | service | setting | legacy` (owned:
+  `fragment | effect`). A `legacy` entry (§2.2) has no slots and no owned nodes, and
+  one more field, `"legacy": {"files": [path…], "debt": N, "hosts": [host…]}`: the
+  files it is made of (sorted, relative to the flake), its debt (their lines of code)
+  and its `legacyOf`. Other entries do not have that field. `scope` ∈ `host | user | user@host`. `merge` ∈ `single`
   (the nearest decides) | `union` (lists: every layer adds its items).
 - `Slot` = `{"value", "defined": bool, "layers": [Layer…]}`. `Layer` =
   `{"level", "value", "wins": bool, "source"}`; levels are 0 default < 1 set
@@ -128,10 +132,12 @@ user brings through their own `use`, even when the host brings them too.
   "set", "via", "attached_in"}`.
 - `suggestions[].code` ∈ `drop_member` (everyone who uses the set cuts that
   node in their own file — a cut made by the set itself or by a set inside it does
-  not count, and a node the set already cuts is never suggested) | `unused_set`. `conformance` is null unless the flake asks for it (§2.3).
+  not count, and a node the set already cuts is never suggested) | `unused_set`. `conformance` is null unless the flake asks for it (§2.3); `files` =
+  `in_primitives` + `in_legacy` + `pending` (files under `conformance.modules`), `legacy`
+  counts legacy nodes and `legacy_debt` adds up their debt.
 - `errors[].code` ∈ `scope | unknown | shape | type | missing | catalog |
   visibility | hosting | requirement | conflict | cycle | dependency |
-  conformance`; `message` is the compiler's own text, in the language the flake
+  conformance | legacy_shape | legacy_host`; `message` is the compiler's own text, in the language the flake
   chose (§2.4). A host with errors does not build.
 
 ### 1.3 Views
@@ -247,7 +253,7 @@ c = ariadne.lib.compiler {
 
 Also exported, for tests and tools: `catalog`, `declare`, `load`, `diagnose`
 (pure, never throws), `resolve` (throws every error at once), `validateCatalog`,
-`wrap`, `nixosModule`, `homeModule`, `debtOf`.
+`wrap`, `nixosModule`, `homeModule`, `debtOf`, `legacyDebtOf`.
 
 ### 2.2 Declarations and files
 
@@ -260,12 +266,30 @@ and `<name>/home.nix`.
 
 | Key | Values |
 |---|---|
-| `kind` | `fact`, `policy`, `package`, `program`, `service`, `setting` |
+| `kind` | `fact`, `policy`, `package`, `program`, `service`, `setting`, `legacy` |
 | `slots.<s>` | `{ scope; type; default?; merge?; description?; }` |
 | `scope` | `host`, `user`, `user@host` |
 | `merge` | `single` (default) or `union` (lists only) |
 | `owns.<o>` | `{ kind = "fragment" \| "effect"; into?; description?; }` — node `<name>/<o>` |
 | `needs` | primitives that must be on wherever this one is |
+| `legacyOf` | only and always for `legacy`: the hosts it may be used on (a non-empty list) |
+| `nixos`, `home` | only for `legacy`: the path of an existing module, instead of the directory's `nixos.nix` / `home.nix` |
+
+**Legacy nodes.** `kind = "legacy"` brings an existing module (a whole
+`configuration.nix`, or what is left of a host) into the graph as one node, for the
+hosts in `legacyOf`, so it is visible, cuttable and counted as debt while primitives
+are carved out of it. Its halves are `nixos.nix` / `home.nix` in its directory or the
+`nixos` / `home` paths its declaration gives, e.g. `hosts/desktop/default.nix`:
+
+```nix
+{ lib }: { name = "desktop-local"; kind = "legacy"; legacyOf = [ "desktop" ]; nixos = ./config.nix; }
+```
+
+It is made of its halves and the other `.nix` files of its directory (not its
+`default.nix`). It may have `needs` and `description`; slots, owned nodes, no half, a
+half that is not an existing path, a missing or empty `legacyOf`, or `legacyOf` on
+another kind are `legacy_shape` errors. Its halves switch like any primitive's (the
+system half per host, the home half per user).
 
 A primitive's system half is switched per host and its home half per user (the
 graph's `level` is `host` when it has a system half). An owned node with a
@@ -318,7 +342,13 @@ Every other key is a `[primitive]` table of slot values.
   (the flake inputs the instance chooses, `{ }` by default), never the
   specialArgs one; anything else (`host`, `username`, `osConfig`, any other
   specialArg) does not compile. They may not return `options`, `imports` or
-  `config`; they are mounted under `mkIf` of their node being on.
+  `config`; they are mounted under `mkIf` of their node being on. A legacy node's halves
+  are exempt: they are mounted as they are (any argument the instance's `specialArgs`
+  give, any `imports`, `options` or `config`), imported only where their node is on,
+  so a cut legacy node mounts nothing.
+- **Legacy hosts.** A legacy node on in a host not in its `legacyOf`, for the host or
+  any of its users, is a `legacy_host` error in the file whose `use` brought it (cut it
+  there, or add the host to `legacyOf`).
 - **Single writer.** Values land in read-only options
   `<namespace>.<primitive>.<slot>`; NixOS also gets `<namespace>.host.users`, `<namespace>.host.name`
   (data, never to branch on),
@@ -327,14 +357,22 @@ Every other key is a `[primitive]` table of slot values.
   included.
 - **Analysis.** On each host, no `.nix` file of a primitive may name that host
   or a user it hosts (as a whole word, in code: `#` comments aside) or contain an
-  absolute path under `/home/` (`modules/home/x` is not one).
+  absolute path under `/home/` (`modules/home/x` is not one). Legacy nodes are not
+  analysed: they are per machine on purpose, and counted as debt instead.
 - **Conformance** (when asked). Every `.nix` file under `conformance.modules` is
   part of a primitive or listed under `[pending]` in `conformance.pending` as
   `"<path>" = { kind, debt }` (`kind`: a primitive or owned kind, `glue` or
   `mixed`). `debt` = how often the file names `host` or `username` in code
   (comments and attribute paths aside). Unlisted files, a higher debt than
   recorded, unknown kinds and stale entries are errors; a lower debt warns to
-  record it. The graph's `conformance` sums it up.
+  record it. Files of a legacy node need no entry, and `legacy` is not a pending
+  kind. Each legacy node is recorded under `[legacy]` in the same file as
+  `<node> = { debt }`, its debt being the lines of code of its files (lines with a
+  letter, digit or `_` once `#` comments are cut: `{`, `];`, `{ ... }:` do not count);
+  an unrecorded node, a higher debt than recorded and an entry for a node that is
+  not legacy (or does not exist) are errors, a lower debt warns. Without
+  `conformance`, a legacy node's debt is only shown (its catalog entry). The graph's
+  `conformance` sums it up.
 
 ### 2.4 Messages
 

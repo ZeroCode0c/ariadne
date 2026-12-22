@@ -1,0 +1,16 @@
+{
+  "_meta": "Mensajes del compilador para los nodos legacy (nix/compiler/legacy.nix, DESIGN §12).",
+  "compiler.code.legacy_shape": "forma_legacy",
+  "compiler.code.legacy_host": "maquina_legacy",
+  "compiler.legacy.not_legacy": "{where}: `{key}` es solo para el tipo `legacy` (este es `{kind}`)",
+  "compiler.legacy.has_slots": "{where}: un nodo legacy no tiene huecos ({slots})\n  = ayuda: lo que depende de la máquina se queda dentro de su módulo; para darle huecos, conviértelo en primitiva",
+  "compiler.legacy.has_owns": "{where}: un nodo legacy no posee nodos ({owns})\n  = ayuda: sácalos como primitivas propias",
+  "compiler.legacy.no_halves": "{where}: un nodo legacy monta un módulo existente: da `nixos = ./config.nix;` o `home = ./home.nix;` (o pon nixos.nix / home.nix en su directorio)",
+  "compiler.legacy.bad_half": "{where}: `{key}` debe ser la ruta de un módulo que exista (es `{value}`)",
+  "compiler.legacy.no_hosts": "{where}: un nodo legacy es de una máquina a propósito: `{key} = [ \"<host>\" ];` lista las máquinas donde se puede usar",
+  "compiler.legacy.wrong_host": "{file} trae `{node}` ({path}) a {host}, pero es un nodo legacy solo de {hosts}\n  = ayuda: córtalo aquí (`off`), o añade `{host}` a `{key}` en {where}",
+  "compiler.legacy.unrecorded": "el nodo legacy `{node}` no está en {pending} (deuda {debt})\n  = ayuda: añade `{node} = { debt = {debt} }` en [legacy]",
+  "compiler.legacy.debt_up": "el nodo legacy `{node}` tiene {now} líneas de código, más que las {was} de {pending}: la deuda solo puede bajar",
+  "compiler.legacy.debt_down": "el nodo legacy `{node}` ahora tiene {now} líneas de código (eran {was}): baja su deuda en {pending}",
+  "compiler.legacy.stale": "{pending} lista el nodo legacy `{node}` en [legacy], que ya no existe: quítalo"
+}

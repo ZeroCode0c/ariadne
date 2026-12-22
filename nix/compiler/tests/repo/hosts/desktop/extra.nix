@@ -1,0 +1,4 @@
+{ ... }:
+{
+  legacyExtra = "imported";
+}

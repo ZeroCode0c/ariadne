@@ -1,0 +1,16 @@
+{
+  "_meta": "Compiler messages for legacy nodes (nix/compiler/legacy.nix, DESIGN §12).",
+  "compiler.code.legacy_shape": "legacy_shape",
+  "compiler.code.legacy_host": "legacy_host",
+  "compiler.legacy.not_legacy": "{where}: `{key}` is only for kind `legacy` (this one is `{kind}`)",
+  "compiler.legacy.has_slots": "{where}: a legacy node has no slots ({slots})\n  = help: what depends on the machine stays inside its module; to give it slots, make it a primitive",
+  "compiler.legacy.has_owns": "{where}: a legacy node owns no nodes ({owns})\n  = help: carve them out as their own primitives",
+  "compiler.legacy.no_halves": "{where}: a legacy node mounts an existing module: give `nixos = ./config.nix;` or `home = ./home.nix;` (or put nixos.nix / home.nix in its directory)",
+  "compiler.legacy.bad_half": "{where}: `{key}` must be the path of an existing module (it is `{value}`)",
+  "compiler.legacy.no_hosts": "{where}: a legacy node is per machine on purpose: `{key} = [ \"<host>\" ];` lists the hosts it may be used on",
+  "compiler.legacy.wrong_host": "{file} brings `{node}` ({path}) to {host}, but it is a legacy node for {hosts} only\n  = help: cut it here (`off`), or add `{host}` to `{key}` in {where}",
+  "compiler.legacy.unrecorded": "legacy node `{node}` is not in {pending} (debt {debt})\n  = help: add `{node} = { debt = {debt} }` under [legacy]",
+  "compiler.legacy.debt_up": "legacy node `{node}` has {now} lines of code, more than the {was} in {pending}: the debt can only go down",
+  "compiler.legacy.debt_down": "legacy node `{node}` now has {now} lines of code (it was {was}): lower its debt in {pending}",
+  "compiler.legacy.stale": "{pending} lists legacy node `{node}` under [legacy], which no longer exists: remove it"
+}

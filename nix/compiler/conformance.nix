@@ -4,12 +4,13 @@
 let
   inherit (builtins) attrNames concatMap elem filter isList length;
   inherit (self) files kinds ownedKinds M err warn names relative nixFiles catalog codeOf
-    pendingKinds debtOf conformanceReport;
+    pendingKinds debtOf conformanceReport isLegacy legacyDebt;
 in
 {
   # Conformance: the whole repository follows the design, not only what was migrated.
   # Debt = how often a file names `host` or `username` in code (comments aside).
-  pendingKinds = kinds ++ ownedKinds ++ [ "glue" "mixed" ];
+  # A pending file becomes a real primitive: `legacy` is not an intended kind.
+  pendingKinds = lib.remove "legacy" kinds ++ ownedKinds ++ [ "glue" "mixed" ];
   debtOf = text:
     let
       code = codeOf text;
@@ -21,9 +22,12 @@ in
     else
       let
         pendingFile = relative conformance.pending;
-        pending = if builtins.pathExists conformance.pending then (lib.importTOML conformance.pending).pending or { } else { };
+        recorded = if builtins.pathExists conformance.pending then lib.importTOML conformance.pending else { };
+        pending = recorded.pending or { };
         all = lib.unique (concatMap (d: map relative (nixFiles d)) conformance.modules);
-        inPrimitives = lib.unique (concatMap (p: map relative (p.sources or [ ])) catalog);
+        sourcesOf = ps: lib.unique (concatMap (p: map relative (p.sources or [ ])) ps);
+        inPrimitives = sourcesOf catalog;
+        inLegacy = sourcesOf legacyNodes;
         legacy = filter (f: !(elem f inPrimitives)) all;
         e = err "conformance" pendingFile;
         ofFile = f:
@@ -42,12 +46,35 @@ in
         checked = map ofFile legacy;
         stale = map (f: e (M "compiler.stale_pending" { file = f; pending = pendingFile; }))
           (filter (f: !(elem f legacy)) (attrNames pending));
+
+        # Legacy nodes (DESIGN §12): each one is recorded under [legacy] with its debt
+        # (its lines of code), which, like a pending file's, can only go down.
+        legacyNodes = filter (p: p ? name && isLegacy p) catalog;
+        legacyRecorded = recorded.legacy or { };
+        ofLegacy = p:
+          let
+            entry = legacyRecorded.${p.name} or null;
+            actual = legacyDebt p;
+            was = entry.debt or 0;
+            args = { node = p.name; inherit was; now = actual; debt = actual; pending = pendingFile; };
+          in
+          if entry == null then { errors = [ (e (M "compiler.legacy.unrecorded" args)) ]; warnings = [ ]; }
+          else {
+            errors = lib.optional (actual > was) (e (M "compiler.legacy.debt_up" args));
+            warnings = lib.optional (actual < was) (warn pendingFile (M "compiler.legacy.debt_down" args));
+          };
+        checkedLegacy = map ofLegacy legacyNodes;
+        staleLegacy = map (n: e (M "compiler.legacy.stale" { node = n; pending = pendingFile; }))
+          (filter (n: !(lib.any (p: p.name == n) legacyNodes)) (attrNames legacyRecorded));
       in {
-        errors = concatMap (x: x.errors) checked ++ stale;
-        warnings = concatMap (x: x.warnings) checked;
+        errors = concatMap (x: x.errors) (checked ++ checkedLegacy) ++ stale ++ staleLegacy;
+        warnings = concatMap (x: x.warnings) (checked ++ checkedLegacy);
         summary = {
           files = length all;
-          in_primitives = length (filter (f: elem f inPrimitives) all);
+          in_primitives = length (filter (f: elem f inPrimitives && !(elem f inLegacy)) all);
+          in_legacy = length (filter (f: elem f inLegacy) all);
+          legacy = length legacyNodes;
+          legacy_debt = lib.foldl' (a: p: a + legacyDebt p) 0 legacyNodes;
           pending = length legacy;
           debt = lib.foldl' (a: f: a + debtOf (builtins.readFile (root + "/${f}"))) 0 legacy;
           by_kind = lib.foldl' (acc: f: let k = (pending.${f} or { }).kind or "unclassified"; in acc // { ${k} = (acc.${k} or 0) + 1; }) { } legacy;

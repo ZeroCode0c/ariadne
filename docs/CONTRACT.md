@@ -20,6 +20,7 @@ then it updates this file first and tells the others.
 | `nix/compiler/load.nix` | reading TOML spec files from `root` | `setsDir setData load` |
 | `nix/compiler/modules.nix` | mounting halves (`wrap`), read-only options, `nixosModule`, `homeModule` | `allowed wrap option optionsOf halvesIn onList hostName nixosModule homeModule` |
 | `nix/compiler/graph.nix` | the graph document | `toContract graph` |
+| `nix/compiler/legacy.nix` | legacy nodes: their files, debt, shape and the `legacyOf` check | `isLegacy legacyHalves legacyPaths legacyFiles legacyDebtOf legacyDebt legacyShape legacyEntry legacyErrors` |
 | `nix/compiler/tests/` | the Nix suite (`tools/test-compiler.sh`, `checks.compiler`) | — |
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
@@ -36,7 +37,7 @@ file added to `files` in `default.nix`; prefer a new file to growing someone els
 | Task | Owns (may change freely) | May touch elsewhere (only this) |
 |---|---|---|
 | **T2** Nix as a spec source, merged with TOML | new `nix/compiler/nixspec.nix`, `load.nix`, `compiler-nix.json` | `default.nix`: the new argument and the `files` entry; `resolve.nix`: `sourceFile`/`fromFile` and the layer list in `diagnose` (`layersIn` lines); `graph.py`: `source_text` for the new source kind |
-| **T3** primitive kind `legacy` | new `nix/compiler/legacy.nix`, `conformance.nix`, `compiler-legacy.json` | `common.nix`: add `legacy` to `kinds`; `catalog.nix`: `normalizePrimitive`, `validateCatalog`; `modules.nix`: `wrap` (the exemption only); `graph.nix`: the catalog entry and `conformance` summary |
+| **T3** primitive kind `legacy` | new `nix/compiler/legacy.nix`, `conformance.nix`, `compiler-legacy.json` | `common.nix`: add `legacy` to `kinds`; `catalog.nix`: `loadPrimitive` (its `sources`), `leaks` (skips legacy), `validateCatalog`; `modules.nix`: `wrap` (the exemption) and `halvesIn` + its two callers (pass `legacy`); `resolve.nix`: one `legacyErrors` line in `diagnose`'s error list; `default.nix`: the `files` entry and the `legacyDebtOf` export; `graph.nix`: the catalog entry (`conformance` is built in `conformance.nix`) |
 | **T4** roles between machines inside sets | new `nix/compiler/roles.nix`, `compiler-roles.json` | `common.nix`: `fileKinds` frames and `reserved`; `spec.nix`: `checkFile` frame keys; `resolve.nix`: a call into `roles.nix` from `diagnose` (no rewrite of `resolveSlot`); `modules.nix`: the extra read-only options; `graph.nix`: the new fields |
 | **T6** DESIGN in English | new `docs/DESIGN.md` | reads this file; no code |
 
@@ -67,16 +68,25 @@ None of these exist yet.
 - CLI: `spec` keeps writing TOML only; editing a value that comes from Nix is refused
   with **`graph_from_nix`** (pointing at the attribute).
 
-### T3: `legacy`
+### T3: `legacy` (done in `feat/t3-legacy`; SPEC §2.2, §2.3 fix it)
 
-- `kind = "legacy"` in a primitive's `default.nix`; no `slots`, no `owns` (error code
-  **`legacy_shape`**). Its halves are existing modules (`hosts/<H>/config.nix`…), mounted
-  without the visibility rules but listed.
-- Declaration key **`legacyOf = [ "<host>" ]`**: the hosts it may be used on (a legacy
-  node is per machine on purpose).
-- Graph: catalog entry `kind: "legacy"` and `"legacy": {"files": [...], "debt": N}`;
-  `conformance` gains `"legacy": N` (nodes) and `"legacy_debt": N`.
-- Message keys `compiler.legacy.*`.
+- `kind = "legacy"` in a primitive's `default.nix`; no `slots`, no `owns`, at least one
+  half (error code **`legacy_shape`**). Its halves are `nixos.nix` / `home.nix` in its
+  directory or declaration keys **`nixos` / `home`** = the path of an existing module
+  (`nixos = ./config.nix;` in `hosts/<H>/default.nix`). Mounted as they are (no
+  argument or return rules), imported only when on; not analysed for leaks.
+- Declaration key **`legacyOf = [ "<host>" ]`**, required and non-empty: the hosts it may
+  be used on. On in another host: error code **`legacy_host`** (new), in the file whose
+  `use` brought it. `legacyOf` on another kind is `legacy_shape`.
+- Debt = lines of code of its files (its halves and its directory's other `.nix` files,
+  not `default.nix`). With `conformance`, each legacy node is recorded under
+  **`[legacy]`** in the pending file, `<node> = { debt = N }`, and the debt can only go
+  down (same errors and warning as `[pending]`). `legacy` is not a pending kind.
+- Graph: catalog entry `kind: "legacy"` and `"legacy": {"files": [...], "debt": N, "hosts": [...]}`
+  (only on legacy entries, so other entries and the fixture do not change);
+  `conformance` gains `"legacy": N` (nodes), `"legacy_debt": N` and `"in_legacy": N`
+  (legacy files under `conformance.modules`; `in_primitives` no longer counts them).
+- Message keys `compiler.legacy.*`; codes `compiler.code.legacy_shape`, `compiler.code.legacy_host`.
 
 ### T4: roles between machines inside sets
 

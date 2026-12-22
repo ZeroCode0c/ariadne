@@ -13,6 +13,8 @@
 #   default.nix          `{ lib }: { name; kind; description; slots; owns?; needs?; }`
 #   nixos.nix, home.nix  its system and user halves (both optional)
 #   <owned>/nixos.nix, <owned>/home.nix   halves of each node it owns (`owns`)
+# A legacy node (kind "legacy", legacy.nix) wraps an existing module instead:
+#   default.nix          `{ lib }: { name; kind = "legacy"; legacyOf = [ "<host>" ]; nixos = ./config.nix; }`
 #
 # Usage, in a flake:
 #   c = ariadne.lib.compiler { lib = nixpkgs.lib; root = ./.; namespace = "my"; language = "es";
@@ -37,7 +39,8 @@ let
   # Every part is `{ lib, self, <args>…, ... }: { <names> }`; `self` holds the names of
   # all parts together, so a part reaches another's through it. A name may be defined
   # by one part only.
-  files = [ ./common.nix ./catalog.nix ./conformance.nix ./spec.nix ./walk.nix ./resolve.nix ./load.nix ./modules.nix ./graph.nix ];
+  files = [ ./common.nix ./catalog.nix ./conformance.nix ./spec.nix ./walk.nix ./resolve.nix ./load.nix ./modules.nix ./graph.nix ]
+    ++ [ ./legacy.nix ];
   parts = map (f: { inherit f; names = import f (args // { inherit self; }); }) files;
   self = lib.foldl' (acc: p: acc // p.names) { } parts;
   defined = builtins.concatMap (p: map (n: { inherit n; f = baseNameOf p.f; }) (builtins.attrNames p.names)) parts;
@@ -47,7 +50,8 @@ if twice != [ ] then
   throw "ariadne compiler: names defined in more than one part: ${lib.concatMapStringsSep ", " (d: "${d.n} (${d.f})") twice}"
 else
 {
-  inherit (self) catalog diagnose resolve validateCatalog wrap nixosModule homeModule graph load debtOf leakCheck;
+  inherit (self) catalog diagnose resolve validateCatalog wrap nixosModule homeModule graph load debtOf leakCheck
+    legacyDebtOf;
   # A declaration as the compiler reads it (what `catalog` holds), for tests and tools.
   declare = self.normalizePrimitive;
 

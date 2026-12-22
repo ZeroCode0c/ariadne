@@ -14,6 +14,11 @@ let
   withPending = file: mkWith { conformance = { modules = [ ./repo/modules ./repo/legacy ]; pending = file; }; } "en";
   confCodes = file: let c = withPending file; d = c.diagnose (c.load "desktop"); in { errors = map (e: e.code) d.errors; warnings = lib.length d.warnings; };
   C = mk "en";
+  # The fixture repo with a legacy node: hosts/desktop/default.nix wraps its config.nix.
+  withLegacy = extra: mkWith ({ primitives = [ ./repo/modules/engine ./repo/modules/tui ./repo/hosts/desktop ]; } // extra) "en";
+  CL = withLegacy { };
+  legacyConf = file: withLegacy { conformance = { modules = [ ./repo/modules ./repo/legacy ]; pending = file; }; };
+  legacyCodes = file: let c = legacyConf file; d = c.diagnose (c.load "desktop"); in { errors = map (e: e.code) d.errors; warnings = lib.length d.warnings; };
   dummy = ./halves/good.nix; # diagnose never imports halves: any path marks one
 
   # Test primitives. a, b, c and n are on per host (system half); t per user.
@@ -51,6 +56,9 @@ let
     slots.mine = { scope = "user"; type = types.listOf types.str; default = [ ]; merge = "union"; };
   };
   fx = [ a b c t n w ];
+  # A legacy node (DESIGN §12): an existing module, per machine (`legacyOf`).
+  l = { name = "l"; kind = "legacy"; nixos = dummy; legacyOf = [ "H" ]; };
+  lh = { name = "lh"; kind = "legacy"; home = dummy; legacyOf = [ "H" ]; };
 
   expectedAccepts = {
     host = [ "host" ];
@@ -136,6 +144,19 @@ let
             { options.warnings = lib.mkOption { type = types.listOf types.str; default = [ ]; }; }
           ] ++ extra;
         }).config.out;
+      evalLegacy = isOn:
+        let c = (lib.evalModules {
+          specialArgs.username = "alice";
+          modules = [
+            (C.nixosModule {
+              catalog = [ (declare { name = "l"; kind = "legacy"; nixos = ./repo/hosts/desktop/config.nix; legacyOf = [ "H" ]; }) ];
+              resolved = { host = { }; users = { }; on = lib.optional isOn "l"; usersOn = { }; warnings = [ ]; };
+            })
+            { options.legacyOut = lib.mkOption { type = types.str; default = "not-mounted"; }; }
+            { options.legacyExtra = lib.mkOption { type = types.str; default = "not-imported"; }; }
+            { options.warnings = lib.mkOption { type = types.listOf types.str; default = [ ]; }; }
+          ];
+        }).config; in if isOn then "${c.legacyOut}|${c.legacyExtra}" else c.legacyOut;
       fails = x: !(builtins.tryEval (builtins.deepSeq x x)).success;
       gives = v: x: let r = builtins.tryEval (builtins.deepSeq x x); in r.success && r.value == v;
       H = ./halves;
@@ -303,6 +324,33 @@ let
         { name = "half declaring options: does not compile"; ok = fails (evaluate { half = H + "/declares-options.nix"; }); }
         { name = "half that is not a function: does not compile"; ok = fails (evaluate { half = H + "/not-a-function.nix"; }); }
 
+        # --- legacy nodes (DESIGN §12)
+        { name = "legacy: on its own host it is one node, on, without errors";
+          ok = let d = diag { catalog = fx ++ [ l ]; host.use = [ "l" ]; }; in clean d && on d == [ "l" ]; }
+        { name = "legacy: used on a host not in legacyOf is an error";
+          ok = only "legacy_host" (diag { catalog = fx ++ [ (l // { legacyOf = [ "other" ]; }) ]; host.use = [ "l" ]; }); }
+        { name = "legacy: through a set, the error names the path and the file that brought it";
+          ok = let d = diag { catalog = fx ++ [ (l // { legacyOf = [ "other" ]; }) ]; host.use = [ "s" ]; sets.s.use = [ "l" "a" ]; }; in
+            only "legacy_host" d && lib.hasInfix "s → l" (firstMessage d) && (lib.head d.errors).file == "hosts/H/host.toml"; }
+        { name = "legacy: cut on the wrong host, no error";
+          ok = let d = diag { catalog = fx ++ [ (l // { legacyOf = [ "other" ]; }) ]; host = { use = [ "s" ]; off = [ "l" ]; }; sets.s.use = [ "l" "a" ]; }; in clean d && on d == [ "a" ]; }
+        { name = "legacy: a user bringing a home-half legacy node to the wrong host is an error in their file";
+          ok = let d = diag { catalog = fx ++ [ (lh // { legacyOf = [ "other" ]; }) ]; user.use = [ "lh" ]; }; in
+            only "legacy_host" d && (lib.head d.errors).file == "users/u/user.toml"; }
+        { name = "legacy: a home-half legacy node is on for the user who brings it";
+          ok = let d = diag { catalog = fx ++ [ lh ]; user.use = [ "lh" ]; }; in clean d && userOn d == [ "lh" ]; }
+        { name = "legacy_shape: slots"; ok = map (e: e.code) (validate [ (l // { slots.x = { scope = "host"; type = types.int; default = 0; }; }) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: owned nodes"; ok = map (e: e.code) (validate [ (l // { owns.x = { kind = "fragment"; }; }) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: no half"; ok = map (e: e.code) (validate [ (removeAttrs l [ "nixos" ]) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: a half that is not a path"; ok = map (e: e.code) (validate [ (l // { nixos = "./config.nix"; }) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: a half that does not exist"; ok = map (e: e.code) (validate [ (l // { nixos = ./halves/nowhere.nix; }) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: no legacyOf"; ok = map (e: e.code) (validate [ (removeAttrs l [ "legacyOf" ]) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: an empty legacyOf"; ok = map (e: e.code) (validate [ (l // { legacyOf = [ ]; }) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: legacyOf on another kind"; ok = map (e: e.code) (validate [ (a // { legacyOf = [ "H" ]; }) ]) == [ "legacy_shape" ]; }
+        { name = "legacy_shape: a well-formed legacy node"; ok = validate [ l lh ] == [ ]; }
+        { name = "legacy: cut, its module is not mounted at all"; ok = gives "not-mounted" (evalLegacy false); }
+        { name = "legacy: on, its module is mounted as it is (asks a specialArg, imports a file)"; ok = gives "legacy for alice|imported" (evalLegacy true); }
+
         # --- single writer
         { name = "another module writes a slot: does not compile"; ok = fails (evaluate { half = H + "/good.nix"; extra = [ { t.a.e = 9; } ]; }); }
         { name = "another module forces a slot with mkForce: does not compile"; ok = fails (evaluate { half = H + "/good.nix"; extra = [ { t.a.e = lib.mkForce 9; } ]; }); }
@@ -392,7 +440,30 @@ let
     { name = "conformance: a stale entry is an error"; ok = (confCodes ./repo/pending-stale.toml).errors == [ "conformance" ]; }
     { name = "conformance: a kind that is not one is an error"; ok = (confCodes ./repo/pending-kind.toml).errors == [ "conformance" ]; }
     { name = "conformance: files of primitives need no entry, and the summary counts them";
-      ok = ((withPending ./repo/pending.toml).graph [ "desktop" ]).conformance == { files = 7; in_primitives = 5; pending = 2; debt = 2; by_kind = { glue = 1; program = 1; }; }; }
+      ok = ((withPending ./repo/pending.toml).graph [ "desktop" ]).conformance == { files = 7; in_primitives = 5; in_legacy = 0; pending = 2; debt = 2; by_kind = { glue = 1; program = 1; }; legacy = 0; legacy_debt = 0; }; }
+    # --- legacy nodes in the fixture repo (DESIGN §12)
+    { name = "legacy: a legacy node naming its host is not a leak, and desktop compiles with it";
+      ok = let d = CL.diagnose ((CL.load "desktop") // { hostData = { users = [ "alice" ]; use = [ "studio" "desktop-local" ]; off = [ "tui/aliases" ]; }; }); in d.errors == [ ] && lib.elem "desktop-local" d.on; }
+    { name = "legacy: laptop using desktop's legacy node is an error";
+      ok = lib.elem "legacy_host" (map (e: e.code) (CL.diagnose ((CL.load "laptop") // { hostData = { users = [ "alice" ]; use = [ "desktop-local" ]; }; })).errors); }
+    { name = "legacy: the graph's catalog entry lists its files, debt and hosts";
+      ok = let e = lib.findFirst (p: p.name == "desktop-local") null (CL.graph [ "desktop" ]).catalog; in
+        e.kind == "legacy" && e.level == "host" && e.legacy == { files = [ "hosts/desktop/config.nix" "hosts/desktop/extra.nix" ]; debt = 4; hosts = [ "desktop" ]; }; }
+    { name = "legacy: other catalog entries gain no field"; ok = lib.all (p: !(p ? legacy)) graph.catalog; }
+    { name = "legacy: debt is lines of code, comments and punctuation aside";
+      ok = C.legacyDebtOf "# a comment\n{ ... }:\n{\n  x = 1; # set\n\n  y = [\n    ./a.nix\n  ];\n}\n" == 3; }
+    { name = "legacy conformance: recorded, debt as recorded"; ok = legacyCodes ./repo/pending-legacy.toml == { errors = [ ]; warnings = 0; }; }
+    { name = "legacy conformance: the summary counts legacy nodes and their debt";
+      ok = ((legacyConf ./repo/pending-legacy.toml).graph [ "desktop" ]).conformance
+        == { files = 7; in_primitives = 5; in_legacy = 0; pending = 2; debt = 2; by_kind = { glue = 1; program = 1; }; legacy = 1; legacy_debt = 4; }; }
+    { name = "legacy conformance: an unrecorded legacy node is an error"; ok = (legacyCodes ./repo/pending.toml).errors == [ "conformance" ]; }
+    { name = "legacy conformance: its debt going up is an error"; ok = (legacyCodes ./repo/pending-legacy-low.toml).errors == [ "conformance" ]; }
+    { name = "legacy conformance: its debt going down warns to lower it"; ok = legacyCodes ./repo/pending-legacy-high.toml == { errors = [ ]; warnings = 1; }; }
+    { name = "legacy conformance: a stale [legacy] entry is an error"; ok = (legacyCodes ./repo/pending-legacy-stale.toml).errors == [ "conformance" ]; }
+    { name = "legacy conformance: legacy files under the modules need no pending entry";
+      ok = let c = withLegacy { conformance = { modules = [ ./repo/modules ./repo/legacy ./repo/hosts ]; pending = ./repo/pending-legacy.toml; }; };
+               s = (c.graph [ "desktop" ]).conformance; in
+        s.in_legacy == 3 && s.pending == 2 && (c.diagnose (c.load "desktop")).errors == [ ]; }
     { name = "a missing host file is a load error, not a crash"; ok = (builtins.head (C.diagnose (C.load "nowhere")).errors).code == "missing"; }
   ];
   fails = x: !(builtins.tryEval (builtins.deepSeq x x)).success;

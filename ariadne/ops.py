@@ -22,7 +22,27 @@ from pathlib import Path
 
 from . import tomledit
 from .core import SCHEMA, AriadneError, emit, load_config, t
-from .graph import OFF_KEY, OP_ARGS, USE_KEY, parse_target
+
+USE_KEY, OFF_KEY = "use", "off"  # frame keys: what a file uses, and what it cuts (SPEC §2.2)
+# The eight ops of `spec` (SPEC §1.4) and the names of their arguments, in order.
+OP_ARGS = {"set": ("slot", "value"), "unset": ("slot",), "add": ("slot", "item"), "remove": ("slot", "item"),
+           "attach": ("name",), "detach": ("name",), "off": ("name",), "on": ("name",)}
+
+
+def parse_target(raw: str) -> tuple[str, dict]:
+    """host:H | user:U | user:U@H | set:S  →  (kind, {host, user, set})."""
+    kind, sep, rest = raw.partition(":")
+    if not sep or not rest:
+        raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
+    if kind == "user" and "@" in rest:
+        user, _, host = rest.partition("@")
+        if not user or not host:
+            raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
+        return "user@host", {"user": user, "host": host}
+    if kind in ("host", "user", "set"):
+        return kind, {kind: rest}
+    raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
+
 
 VERSION = 1  # the op format; every op carries it as "v"
 TRAILER = "Ariadne-Op"
@@ -34,6 +54,7 @@ SPEC_FILE = re.compile(r"^(hosts/[^/]+/host|users/[^/]+/user|users/[^/]+/on/[^/]
 ELEMENT_OPS = {"add": "remove", "remove": "add", "attach": "detach", "detach": "attach", "off": "on", "on": "off"}
 ADDING = ("add", "attach", "off")
 ABSENT = None  # a file that does not exist, in a texts map
+APPLIED, ALREADY = "applied", "already"  # what `apply` says it did
 
 
 class OpError(AriadneError):
@@ -193,7 +214,7 @@ def apply(text: str | None, op: dict) -> tuple[str, str]:
     try:
         new = tomledit.edit(old, table, k, value, remove=remove)
     except tomledit.TomlEditError as e:
-        raise OpError("ops_cannot_edit", t("ops.cannot_edit", path=path, error=str(e)))
+        raise OpError("ops_cannot_edit", t("ops.cannot_edit", path=path, error=str(e))) from e
     return new, status
 
 

@@ -22,7 +22,10 @@ import tomllib
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
-from . import tomledit
+from . import ops as ops_, tomledit
+# The op vocabulary (targets, ops and their arguments) is ops.py's: one definition for
+# `spec`, `spec batch` and the ops recorded in commits (SPEC §1.6).
+from .ops import OFF_KEY, OP_ARGS, USE_KEY, canonical_list, parse_target  # noqa: F401  (re-exported)
 from .core import (SCHEMA, AriadneError, Config, emit, git_dirs, load_config, paths, repo_lock, run, sha256,
                    signals_raise, t)
 
@@ -31,7 +34,6 @@ ATTRS = ("ariadne.graph", "nixctl.graph")
 ATTR = ATTRS[0]
 EVAL_TIMEOUT = 180
 KINDS = ("host", "user", "user@host", "set")
-USE_KEY, OFF_KEY = "use", "off"  # frame keys: what a file uses, and what it cuts (SPEC §2.2)
 
 
 # --- reading -----------------------------------------------------------------------
@@ -447,21 +449,6 @@ def _explain_cmd(args) -> int:
 
 # --- editing -------------------------------------------------------------------------
 
-def parse_target(raw: str) -> tuple[str, dict]:
-    """host:H | user:U | user:U@H | set:S  →  (kind, {host, user, set})."""
-    kind, sep, rest = raw.partition(":")
-    if not sep or not rest:
-        raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
-    if kind == "user" and "@" in rest:
-        user, _, host = rest.partition("@")
-        if not user or not host:
-            raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
-        return "user@host", {"user": user, "host": host}
-    if kind in ("host", "user", "set"):
-        return kind, {kind: rest}
-    raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
-
-
 def target_path(doc, kind: str, names: dict) -> str:
     hosts = doc["hosts"]
     if kind in ("host", "user@host") and names["host"] not in hosts:
@@ -529,6 +516,10 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
     the edit asks (then `new` is `old` and nothing is to be written); without
     `idempotent` that case is graph_noop."""
     kind, names = parse_target(target)
+    try:
+        ops_.target_file(target)  # no `.` or `..` path segment, no backslash, in a name
+    except ops_.OpError:
+        raise AriadneError("graph_bad_target", t("graph.bad_target", target=target))
     path = target_path(doc, kind, names)
     full = repo / path
     if texts is not None and path in texts:
@@ -577,17 +568,12 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
                 # Never on without its origin (DESIGN §2.2; the compiler's owned_in_use).
                 origin = name.rpartition("/")[0]
                 raise AriadneError("graph_owned_in_use", t("graph.owned_in_use", name=name, kind=known[name][0], origin=origin))
-            if name in listed:
-                return already(t("graph.already_listed", name=name, list=key, path=path))
-            table, new_value, remove = None, listed + [name], False
+            noop = t("graph.already_listed", name=name, list=key, path=path)
         else:
-            if name not in listed:
-                return already(t("graph.not_listed", name=name, list=key, path=path))
-            rest = [x for x in listed if x != name]
-            table, new_value, remove = None, rest, not rest
+            noop = t("graph.not_listed", name=name, list=key, path=path)
+        args = [name]
     else:
         prim, slot, meta = _check_slot(doc, kind, ref)
-        table, key = prim, slot
         mine = (current.get(prim) or {}).get(slot) if isinstance(current.get(prim), dict) else None
         theirs = ((nix or {}).get("values") or {}).get(prim, {}).get(slot)
         if theirs is not None:
@@ -598,29 +584,32 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         if op == "set":
             if idempotent and mine is not None and _same(mine, value):
                 return already(t("graph.already_value", ref=ref, value=_value(value), path=path))
-            new_value, remove = value, False
+            try:
+                args = [ref, tomledit.format_value(value)]
+            except tomledit.TomlEditError as e:
+                raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=str(e)))
+            noop = None  # `set` to the value the file has still rewrites the line (status changed)
         elif op == "unset":
-            if mine is None:
-                return already(t("graph.not_in_file", ref=ref, path=path))
-            new_value, remove = None, True
+            args, noop = [ref], t("graph.not_in_file", ref=ref, path=path)
         elif op in ("add", "remove"):
             if not _is_list(meta):
                 raise AriadneError("graph_not_a_list", t("graph.not_a_list", ref=ref))
-            mine = list(mine or [])
-            if op == "add":
-                if value in mine:
-                    return already(t("graph.already_in_list", item=value, ref=ref, path=path))
-                new_value, remove = mine + [value], False
-            else:
-                if value not in mine:
-                    return already(t("graph.not_in_list", item=value, ref=ref, path=path))
-                new_value, remove = [x for x in mine if x != value], False
+            args = [ref, value]
+            noop = t("graph.already_in_list" if op == "add" else "graph.not_in_list", item=value, ref=ref, path=path)
         else:
             raise ValueError(op)
+    # The file step is ops.apply, the one implementation of what an op does to a file's
+    # text (SPEC §1.6): `spec`, `spec batch` and replaying commits all edit through it.
+    canonical_op = {"v": ops_.VERSION, "op": op, "target": ops_.canonical_target(target), "args": args}
     try:
-        new = tomledit.edit(old, table, key, new_value, remove=remove)
-    except tomledit.TomlEditError as e:
-        raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=str(e)))
+        new, status = ops_.apply(old, canonical_op)
+    except ops_.OpError as e:
+        if e.code == "ops_not_a_list":
+            raise AriadneError("graph_not_a_list", t("graph.not_a_list", ref=ref or key))
+        error = str(e.__cause__) if e.__cause__ is not None else e.message
+        raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=error))
+    if status == ops_.ALREADY and noop is not None:
+        return already(noop)
     return {"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new), "status": CHANGED,
             "old_sha256": old_sha, "sha256": sha256(new.encode("utf-8"))}
 
@@ -920,8 +909,6 @@ def _exit(result) -> int:
 
 # --- batches -------------------------------------------------------------------------
 
-OP_ARGS = {"set": ("slot", "value"), "unset": ("slot",), "add": ("slot", "item"), "remove": ("slot", "item"),
-           "attach": ("name",), "detach": ("name",), "off": ("name",), "on": ("name",)}
 NOTHING = {"written": False, "reverted": False, "failure": None, "new_errors": [], "fixed_errors": 0, "new_warnings": []}
 
 
@@ -1064,10 +1051,9 @@ def _batch_cmd(args) -> int:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     if args.json:
-        from .ops import canonical_list
         emit({"schema": SCHEMA, "op": "batch", "count": len(ops), "files": [_file_doc(f) for f in files],
               "statuses": statuses, "base": base, **result,
-              "ops": canonical_list(ops)})  # SPEC §1.6: the edits as canonical ops
+              "ops": canonical_list(ops)})
         return _exit(result)
     paths_ = ", ".join(f["path"] for f in files)
     if base:
@@ -1122,7 +1108,6 @@ def _edit_cmd(args) -> int:
     _, _, result, base = run_edits(config, planner, yes=args.yes, expect=expect, base=args.base)
     edit = planned["edit"]
     if args.json:
-        from .ops import canonical_list
         emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"],
               "status": edit["status"], "old_sha256": edit["old_sha256"], "sha256": edit["sha256"], "base": base,
               **result, "ops": canonical_list([(op, args.target, {name: getattr(args, name) for name in OP_ARGS[op]})])})

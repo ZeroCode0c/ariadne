@@ -201,6 +201,16 @@ def test_apply_is_what_spec_writes(repo):  # noqa: F811
     assert agreed > 60
 
 
+@pytest.mark.parametrize("target", ["set:../x", "host:a/../b", "user:u@..", "set:a\\b"])
+def test_spec_refuses_a_target_whose_file_would_leave_the_spec_directories(repo, target):  # noqa: F811
+    # plan_edit edits through ops.apply, so it names files the way ops do
+    with pytest.raises(AriadneError) as e:
+        graph.plan_edit(DOC, "off", target, None, "tui", repo=repo)
+    assert e.value.code in ("graph_bad_target", "graph_unknown_host", "graph_unknown_user")
+    if target.startswith("set:"):
+        assert e.value.code == "graph_bad_target"
+
+
 # --- commutation ---------------------------------------------------------------------
 
 H = "host:h"

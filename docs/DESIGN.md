@@ -88,7 +88,10 @@ The same holds for effects: they belong to their owner.
 
 In the graph, a fragment is a child node of its origin, with an edge to its
 target. It can be switched off separately (lazydocker yes, its aliases no), but it
-can never be switched on without its origin.
+can never be switched on without its origin. So `use` may not name it: a fragment in
+`use` would be a path to it that does not pass through its origin, on even where its
+origin is cut. To keep only some of an origin's fragments, use the origin and cut
+the others with `off`; the compiler says so (`owned_in_use`).
 
 ### 2.3 Sets
 
@@ -302,6 +305,19 @@ different depths. The atlas only draws: it reads the graph the compiler publishe
 (`ariadne graph --json`) and edits through `ariadne spec`, which compiles again and
 undoes the change if it breaks something. It never writes files on its own and
 never decides values.
+
+Several writers share those files: a person in an editor, the atlas, nixctl
+committing and pulling between machines. Ariadne never commits or pushes; what it
+gives them is a guarantee about its own writes. It edits under one lock per
+repository (the one nixctl takes while it commits), writes a file only if it is
+still what the edit was planned from, and when it undoes an edit it leaves alone a
+file someone else wrote in the meantime rather than throw their work away. A caller
+can say what it read (`--expect`, a hash per file) and is refused if that is no
+longer so; it can ask that an edit be checked against a commit instead of an
+uncommitted working tree (`--base`), so that a half-finished change elsewhere
+neither blocks nor hides a problem; and it can repeat an edit without it failing
+when it is already done (`--idempotent`), which a sync tool needs when it replays
+edits.
 
 Atlas operations and what they do to the files:
 

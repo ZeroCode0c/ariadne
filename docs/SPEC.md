@@ -33,10 +33,13 @@ nearest directory from the current one up that has a `flake.nix` (none:
 else's: a tool that wraps it (nixctl) passes `--flake`.
 
 **Errors.** With `--json`, an expected failure is the document
-`{"schema":2,"error":{"code","message"}}` on stdout; without it, one line
+`{"schema":2,"error":{"code","message"}}` on stdout (some codes add fields to
+`error`, such as `paths` for `graph_stale`; readers ignore fields they do not know);
+without it, one line
 `ariadne: <message>` on stderr. Either way the exit code is 2. `code` is always
 English; messages follow `--lang CODE`, else `$ARIADNE_LANG`, else the system's
-`LC_ALL`/`LC_MESSAGES`/`LANG`, else English.
+`LC_ALL`/`LC_MESSAGES`/`LANG`, else English. A `spec` interrupted by SIGTERM or
+SIGHUP cleans up (§1.4) and exits 128 + the signal; by Ctrl-C, 130.
 
 ### 1.1 Where the graph comes from
 
@@ -52,7 +55,11 @@ but it **writes** one for watchers: every successful evaluation (`graph`, `check
 `~/.cache/ariadne/graph.json`) atomically (temporary file
 and rename) with the same bytes `graph --json` prints. After `spec --yes` or
 `spec batch --yes` it is the graph of what is on disk: the new one if the edit is
-kept, the one from before if it was undone. A failed evaluation leaves it as it
+kept, the one from before if it was undone (or, when someone else's edit was left in
+place, §1.4, the graph evaluated again; left as it was if that fails). With
+`--base`, the graphs of the temporary checkout never reach the cache: after a write
+the main checkout is evaluated again and that graph is the cache (left as it was if
+it fails to evaluate). A failed evaluation leaves it as it
 was, and a cache that cannot be written does not fail the command. A viewer
 (Atlas-Config) watches that file to see edits made from anywhere.
 
@@ -73,7 +80,7 @@ and `roles`; catalog entries of the new kind `legacy` with their `legacy` field;
 counts legacy files); `frame_keys` gains `take` (host), `roles` and `from` (set). New
 values: kind `legacy`; tree node kind `role`; layer source kinds `nix` and `role`, and
 `role`/`attr`/`line` on `set` sources; error codes `legacy_shape`, `legacy_host`,
-`source_conflict`, `role_missing`, `role_ambiguous`, `role_chain`. A deviation's `file`
+`source_conflict`, `role_missing`, `role_ambiguous`, `role_chain`; later, within 2, `owned_in_use`. A deviation's `file`
 may be null (a value from an inline Nix spec). Nothing was removed or renamed: the
 number changed because readers of 1 cannot know the new kinds and sources.
 
@@ -188,7 +195,8 @@ user brings through their own `use`, even when the host brings them too.
   counts legacy nodes and `legacy_debt` adds up their debt.
 - `errors[].code` ∈ `scope | unknown | shape | type | missing | catalog |
   visibility | hosting | requirement | conflict | cycle | dependency |
-  conformance | legacy_shape | legacy_host | source_conflict | role_missing | role_ambiguous | role_chain`; `message` is the compiler's own text, in the language the flake
+  conformance | legacy_shape | legacy_host | source_conflict | role_missing | role_ambiguous | role_chain |
+  owned_in_use`; `message` is the compiler's own text, in the language the flake
   chose (§2.4). A host with errors does not build.
 
 ### 1.3 Views
@@ -214,7 +222,7 @@ A user-scope slot needs `--user` unless the machine hosts exactly one user.
 | `set` | `P.S VALUE` | `[P] S = VALUE`; VALUE is a TOML literal (`true`, `3`, `"x"`, `["a"]`), anything else a string |
 | `unset` | `P.S` | removes `S` (and `[P]` if nothing is left in it) |
 | `add` / `remove` | `P.S ITEM` | adds / removes ITEM in the file's own list; only for list slots. `remove` of an item that comes from elsewhere is refused (`graph_noop`), pointing at `explain` |
-| `attach` / `detach` | `NODE` | adds / removes NODE (a set or a primitive) in the top-level `use` list |
+| `attach` / `detach` | `NODE` | adds / removes NODE (a set or a primitive) in the top-level `use` list; `attach` of a node a primitive owns is `graph_owned_in_use` (attach its origin), `detach` of one is allowed |
 | `off` / `on` | `NODE` | adds / removes NODE (any node, at any depth) in the top-level `off` list; a user may not cut a host-level node (`graph_wrong_scope`) |
 
 The CLI writes only TOML. An edit of what the Nix spec decides for the same file
@@ -228,23 +236,99 @@ Before writing: the target must exist (`graph_unknown_host`, a user must be
 hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
 `accepts` for that kind of file (`graph_wrong_scope`, saying where it goes),
 `attach`, `detach`, `off` and `on` need an existing node, and a set may not use itself. An edit that would change
-nothing is `graph_noop`.
+nothing is `graph_noop` (with `--idempotent`, status `already`: below).
 
 Without `--yes` nothing is written: the unified diff is printed (`--json`:
-`{"schema":2,"op","file","created","diff","written":false,…}`). With `--yes`,
-under `Lock("graph")` (`$XDG_STATE_HOME/ariadne/graph.lock`): the file is written atomically (a new file, and its
-directories, are created and registered with `git add --intent-to-add`, since a
+`{"schema":2,"op","file","created","diff","status","old_sha256","sha256","base","written":false,…}`).
+With `--yes`, under the repository's lock (below): the graph is evaluated, the
+file is read and the edit planned, the file is written atomically (a new file, and
+its directories, are created and registered with `git add --intent-to-add`, since a
 flake only sees files Git knows), the graph is evaluated again, and if that
 fails or any machine has an error it did not have before, the file is put back
 byte for byte (a new file is removed and unregistered) and the command exits 1.
 Errors that were already there do not block an edit; errors it fixes are
 counted. Result fields: `written`, `reverted`, `failure` (`{code,message}` or
 null), `new_errors` (`[{host,message}]`), `fixed_errors` (count),
-`new_warnings`.
+`new_warnings`. Exit 1 when `reverted` or `failure` is set.
 
-**Batches.** `ariadne spec batch [--yes] [--json]` reads from stdin a JSON array of
-edits, `[{"op", "target", "args": [str…]}]` (other keys, such as a `label`, are
-ignored). `op` is one of the eight above and `args` are its arguments as strings,
+Every `--json` edit document also says: `status`, `"changed"` or `"already"`;
+`old_sha256`, the SHA-256 (lowercase hex) of the file as it was read, null when it
+did not exist; `sha256`, that of the content the edit writes (for `already`, the
+file as it is); `base`, `{"rev","commit"}` with `--base`, else null. A caller can pass
+`sha256` back as `--expect` for its next edit.
+
+**The lock.** Every `--yes` takes one exclusive, blocking `flock(2)` per
+repository, and everything that reads the spec files (the first evaluation, reading
+and planning, writing, the second evaluation, an undo) happens while it is held. In
+a git checkout the lock file is **`<git common dir>/ariadne.flock`** (`git rev-parse
+--git-common-dir`, made absolute: the same file for every worktree of the
+repository, also when the flake is a subdirectory); outside git it is
+`$XDG_STATE_HOME/ariadne/locks/<sha256 hex of the flake's resolved path>.flock`.
+The file is created when missing (mode 0600) and never removed. A tool that commits
+or rebases the repository (nixctl) takes the same lock, the same way, for as long
+as it changes files, so neither sees the other's half-done work. Cannot open it:
+`cannot_lock`.
+
+**Writers that do not lock.** Ariadne checks the bytes of each file, not only the
+lock: a file is written only if it still has the `old_sha256` it was planned from,
+and an undo puts a file back only if it is still byte for byte what Ariadne wrote
+(a new file is removed and unregistered only then). A file someone else wrote,
+created or removed meanwhile is left as they left it; the command exits 1 with
+`failure` = `{"code":"graph_concurrent_edit","message","paths":[…],"cause"}`, `paths`
+being those files (relative to the flake) and `cause` the failure that called for
+the undo (`{code,message}`, or null when it was new errors, which `new_errors`
+lists). The other files are undone as usual (`reverted: true`); before anything was
+written, nothing is (`reverted: false`). The cache is then evaluated again (§1.1).
+An edit interrupted (Ctrl-C, SIGTERM, SIGHUP) after writing and before its check
+ends is undone the same way before the command exits.
+
+**`--expect PATH=SHA256`** (repeatable; `PATH=absent` for a file that must not
+exist; PATH relative to the flake, inside it): the caller says what it read. If any
+such file is not that way, the command fails with `graph_stale` (exit 2, nothing
+written) and `error.paths`, every stale path, sorted. Checked before the first
+evaluation and again after it (with `--yes`, under the lock), and with `--base`
+once more just before writing into the checkout. A malformed value, or one path
+expected with two hashes: `graph_bad_expect`. Without `--yes` it is checked too.
+
+**`--idempotent`**: an edit whose postcondition already holds in its file is not
+`graph_noop` but status `already`, and is not written: `attach`/`off` of a name
+already listed, `detach`/`on` of one not listed, `add` of an item in the file's
+list, `remove` of one not in it, `unset` of a slot the file does not give, and
+`set` of a slot the file already gives that value (the same TOML value: `true` is
+not `1`). An `already` edit exits 0, writes nothing and does not evaluate again
+(`created` is false: a missing file stays missing). The other checks (unknown names,
+scope, Nix, `graph_owned_in_use`) still fail. Without the flag nothing changes
+(`set` to the value it has still writes the same bytes, status `changed`).
+
+**`--base REV`**: the edit is checked against a clean checkout of REV instead of the
+working tree, so uncommitted changes elsewhere neither break nor excuse it. Ariadne
+makes a temporary git worktree at REV's commit (detached, under the system's
+temporary directory, `ariadne-base-*`, with git hooks off), evaluates the graph
+there, plans the edits on REV's files (`diff` and `old_sha256` are relative to
+REV), and without `--yes` stops there. With `--yes` (under the lock) it writes the
+edits in the temporary checkout (new files registered there), evaluates once more,
+and undoes nothing in the main checkout if that fails or adds errors (`reverted:
+true`, exit 1). If the check passes, each touched file is written into the main
+checkout **only if it is byte for byte as at REV** (`old_sha256`; absent at REV
+means absent here): if any is not (uncommitted changes to that file, or someone
+writing it), nothing is written and `failure` is `graph_concurrent_edit` with those
+`paths` (`cause` null, `written` and `reverted` false, exit 1); writing REV's
+content plus the edits would undo those changes. New files are registered in the
+main checkout too. The temporary worktree is always removed (`git worktree remove
+--force`, its directory deleted, `git worktree prune`), also on an error, Ctrl-C,
+SIGTERM or SIGHUP (a second signal waits until the cleanup is done); only SIGKILL
+can leave one behind, which `git worktree prune` clears once its directory is gone.
+Not a git checkout: `graph_base_needs_git`; REV is not a commit: `graph_bad_base`;
+the worktree cannot be made: `graph_base_failed`. `--expect` is about the main
+checkout (what the caller read). The result's `new_errors`, `fixed_errors` and
+`new_warnings` compare REV with REV plus the edits.
+
+**Batches.** `ariadne spec batch [--yes] [--expect PATH=SHA256…] [--base REV]
+[--idempotent] [--json]` reads from stdin a JSON array of edits, `[{"op", "target",
+"args": [str…]}]` (other keys, such as a `label`, are ignored), or an object
+`{"edits": [...], "expect": {"PATH": "SHA256" or null}}` (null or `"absent"`: must
+not exist), whose `expect` joins `--expect` (the same path with two hashes:
+`graph_batch_invalid`, index null; a bad `expect`: the same). `op` is one of the eight above and `args` are its arguments as strings,
 exactly as on the command line (`set`: `["P.S", "VALUE"]` with VALUE a TOML
 literal; `unset`: `["P.S"]`; `add`/`remove`: `["P.S", "ITEM"]`; `attach`,
 `detach`, `off`, `on`: `["NODE"]`). The edits are planned in order, each on the
@@ -256,19 +340,24 @@ nothing is written and the command exits 2 with
 the edit's place in the array (0-based; `null` when stdin is not a JSON array,
 code `graph_batch_invalid`, which also covers a bad op, target or argument list).
 A noop is refused rather than skipped because it means the caller's picture of
-the files is out of date.
+the files is out of date; with `--idempotent` it is status `already` and the batch
+goes on. Any other failure of a batch (`graph_stale`, `graph_bad_base`, an
+evaluation that fails before anything is written…) is the same document with
+`index: null` and the error's own fields.
 
-Without `--yes` nothing is written. Otherwise the whole batch runs under one
-`Lock("graph")`: evaluate, plan, write every file (new files and directories
+Without `--yes` nothing is written. Otherwise the whole batch runs under the
+repository's lock: evaluate, plan, write every file (new files and directories
 created and registered as above), evaluate **once**, and if that fails or any
 machine has an error it did not have before, every file is put back byte for
 byte, new files are unregistered and removed with the directories made for them,
-and the command exits 1. Output:
-`{"schema":2,"op":"batch","count":N,"files":[{"file","created","diff"}],
-"written","reverted","failure","new_errors","fixed_errors","new_warnings"}`, one
+and the command exits 1; the single op's rules for foreign writers, `--expect`
+and `--base` apply to every file. Output:
+`{"schema":2,"op":"batch","count":N,"files":[{"file","created","diff","old_sha256","sha256"}],
+"statuses":[…],"base","written","reverted","failure","new_errors","fixed_errors","new_warnings"}`, one
 entry and one unified diff per file in the order the batch first touches them,
 covering all of its changes; a file whose edits cancel out is not listed (and not
-written). An empty batch, or one whose edits all cancel out, writes nothing and
+written). `statuses` has one entry per edit, in order: `"changed"`, or `"already"`
+(only with `--idempotent`). An empty batch, or one whose edits all cancel out, writes nothing and
 does not evaluate again (`written: false`, `reverted: false`).
 
 ### 1.5 Editing TOML (`ariadne/tomledit.py`)
@@ -376,6 +465,10 @@ Every other key is a `[primitive]` table of slot values.
   host file's `use`; for a user, from the host's `use` plus their own. Sets lead
   to what they `use`; a primitive leads to the nodes it owns. A set reached by
   two paths counts once.
+- **Owned nodes come with their origin.** A node a primitive owns may not be named in
+  a `use` (of any spec file, TOML or Nix, or of a role's part): that is
+  `owned_in_use`, which names the origin to use instead, and the entry reaches
+  nothing. `off` may name it (cut a fragment, keep its origin).
 - **Cuts.** `off` removes nodes at any depth: a node is reached if at least one
   path to it passes no cut; a set's `off` applies only below that set; the
   host file's `off` also cuts what its users bring. A user may cut only nodes

@@ -4,5 +4,6 @@
   "core.opt_lang": "idioma de los mensajes (en, es…)",
   "core.opt_flake": "la raíz del flake (por defecto: $ARIADNE_FLAKE, si no, el flake.nix más cercano de aquí hacia arriba)",
   "core.flake_not_found": "No hay flake.nix en {path}.",
-  "core.no_flake_here": "No hay flake.nix aquí ni en ningún directorio padre: pasa --flake RUTA o define {env}."
+  "core.no_flake_here": "No hay flake.nix aquí ni en ningún directorio padre: pasa --flake RUTA o define {env}.",
+  "core.cannot_lock": "No se puede tomar el bloqueo de edición {path}: {error}"
 }

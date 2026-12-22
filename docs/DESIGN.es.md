@@ -88,7 +88,10 @@ Lo mismo vale para los efectos: pertenecen a su dueño.
 
 En el grafo, un fragmento es un nodo hijo de su origen, con una arista hacia su
 destino. Se puede apagar por separado (lazydocker sí, sus alias no), pero nunca se
-puede encender sin su origen.
+puede encender sin su origen. Por eso `use` no puede nombrarlo: un fragmento en `use`
+sería un camino hasta él que no pasa por su origen, encendido incluso donde su
+origen está cortado. Para quedarse solo con algunos fragmentos de un origen, se usa
+el origen y se cortan los demás con `off`; el compilador lo dice (`owned_in_use`).
 
 ### 2.3 Conjuntos
 
@@ -303,6 +306,19 @@ grafo a distintas profundidades. El atlas solo dibuja: lee el grafo que publica 
 compilador (`ariadne graph --json`) y edita mediante `ariadne spec`, que vuelve a
 compilar y deshace el cambio si rompe algo. Nunca escribe archivos por su cuenta ni
 decide valores.
+
+Esos archivos tienen varios escritores: una persona en un editor, el atlas, nixctl
+confirmando y trayendo cambios entre máquinas. Ariadne nunca hace commit ni push; lo
+que les da es una garantía sobre sus propias escrituras. Edita bajo un bloqueo por
+repositorio (el mismo que toma nixctl mientras confirma), escribe un archivo solo si
+sigue siendo el que se usó para planear el cambio, y al deshacer un cambio deja en
+paz un archivo que otro escribió mientras tanto en lugar de tirar su trabajo. Quien
+llama puede decir qué leyó (`--expect`, un hash por archivo) y se le rechaza si ya no
+es así; puede pedir que el cambio se compruebe contra un commit y no contra un
+árbol de trabajo sin confirmar (`--base`), para que un cambio a medias en otro lado
+ni lo bloquee ni esconda un problema; y puede repetir un cambio sin que falle si ya
+está hecho (`--idempotent`), que es lo que necesita una herramienta de
+sincronización al reproducir cambios.
 
 Operaciones del atlas y lo que hacen en los archivos:
 

@@ -216,7 +216,8 @@
             "source_conflict",
             "role_missing",
             "role_ambiguous",
-            "role_chain"
+            "role_chain",
+            "owned_in_use"
           ]
         },
         "file": {

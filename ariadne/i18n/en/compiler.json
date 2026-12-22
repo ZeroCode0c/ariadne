@@ -46,6 +46,7 @@
   "compiler.leak_home": "{file} hard-codes a path under /home/: whatever depends on the user is a slot (or config.home.homeDirectory)",
   "compiler.not_a_name_list": "{file}: `{key}` expects a list of names",
   "compiler.unknown_node": "{file}: `{key}` names `{name}`, which is not a set, a primitive or a node a primitive owns (there are: {known})",
+  "compiler.owned_in_use": "{file}: `use` names `{name}`, a {kind} of `{origin}`: it comes only with its origin, never on its own\n  = help: use `{origin}` instead (and cut with `off` what you do not want of it)",
   "compiler.bad_owned_kind": "{where}: owned node `{node}` has kind `{kind}` (valid: {valid})",
   "compiler.owned_level": "{where}: `{node}` has a system half, but its origin is only on per user",
   "compiler.slash_name": "{where}: `{name}` contains `/`, which separates a primitive from the nodes it owns",
@@ -63,5 +64,6 @@
   "compiler.debt_up": "{file} names `host` or `username` {now} times, more than the {was} in {pending}: the debt can only go down",
   "compiler.debt_down": "{file} now names `host` or `username` {now} times (it was {was}): lower its debt in {pending}",
   "compiler.stale_pending": "{pending} lists {file}, which no longer exists or is now part of a primitive: remove it",
-  "compiler.code.conformance": "conformance"
+  "compiler.code.conformance": "conformance",
+  "compiler.code.owned_in_use": "owned_in_use"
 }

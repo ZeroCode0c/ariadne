@@ -315,6 +315,25 @@ let
         { name = "through nested sets"; ok = on (diag { host.use = [ "s1" ]; sets = { s1.use = [ "s2" ]; s2.use = [ "a" ]; }; }) == [ "a" ]; }
         { name = "a set nobody uses turns nothing on"; ok = on (diag { sets.s.use = [ "a" ]; }) == [ ]; }
         { name = "owned nodes come with their origin"; ok = userOn (diag { host.use = [ "t" ]; }) == [ "t" "t/al" ]; }
+        # --- an owned node in `use` (DESIGN §2.2): an error in every kind of file, TOML or Nix;
+        # it turns nothing on. `off` may still name it.
+        { name = "owned_in_use: in each kind of file and source, alone and next to its origin";
+          ok = lib.all (x: let d = diag x; in codes d == [ "owned_in_use" ] && !(lib.elem "t/al" (d.usersOn.u or [ ]))) [
+            { host.use = [ "t/al" ]; }
+            { user.use = [ "t/al" ]; }
+            { onHost.use = [ "t/al" ]; }
+            { host.use = [ "s" ]; sets.s.use = [ "t/al" ]; }
+            { sets.s.use = [ "t/al" ]; }
+            { spec.hosts.H.use = [ "t/al" ]; }
+            { spec.users.u.use = [ "t/al" ]; }
+            { spec.users.u.on.H.use = [ "t/al" ]; }
+            { host.use = [ "s" ]; spec.sets.s.use = [ "t/al" ]; }
+          ]
+          && (let d = diag { host.use = [ "t" "t/al" ]; }; in codes d == [ "owned_in_use" ] && userOn d == [ "t" "t/al" ]); }
+        { name = "owned_in_use: the message names the origin to use instead";
+          ok = let m = firstMessage (diag { host.use = [ "t/al" ]; }); in lib.hasInfix "`t/al`" m && lib.hasInfix " `t` " m; }
+        { name = "owned_in_use: in a role's part"; ok = rhas "owned_in_use" (rdiag { host = "x"; hosts = three (serverOn "x"); sets.sp = spSet // { roles = spSet.roles // { client.use = [ "t/al" ]; }; }; }); }
+        { name = "owned nodes may still be cut"; ok = clean (diag { host = { use = [ "t" ]; off = [ "t/al" ]; }; }) && clean (diag { host.use = [ "s" ]; sets.s = { use = [ "t" ]; off = [ "t/al" ]; }; }); }
         { name = "a user-level primitive used by the host is on for every user";
           ok = let d = diag { host = { use = [ "t" ]; users = [ "u" "v" ]; }; users = { u.data = { }; v.data = { }; }; }; in d.usersOn.u != [ ] && d.usersOn.v != [ ]; }
         { name = "a user uses a user-level primitive: only for them";

@@ -46,6 +46,7 @@
   "compiler.leak_home": "{file} lleva una ruta fija bajo /home/: lo que dependa del usuario es un hueco (o config.home.homeDirectory)",
   "compiler.not_a_name_list": "{file}: `{key}` espera una lista de nombres",
   "compiler.unknown_node": "{file}: `{key}` nombra `{name}`, que no es un conjunto, ni una primitiva, ni un nodo de una primitiva (hay: {known})",
+  "compiler.owned_in_use": "{file}: `use` nombra `{name}`, un {kind} de `{origin}`: solo viene con su origen, nunca por sí solo\n  = ayuda: usa `{origin}` en su lugar (y corta con `off` lo que no quieras de él)",
   "compiler.bad_owned_kind": "{where}: el nodo `{node}` tiene tipo `{kind}` (válidos: {valid})",
   "compiler.owned_level": "{where}: `{node}` tiene mitad de sistema, pero su origen solo se enciende por usuario",
   "compiler.slash_name": "{where}: `{name}` lleva `/`, que separa una primitiva de los nodos que le pertenecen",
@@ -63,5 +64,6 @@
   "compiler.debt_up": "{file} nombra `host` o `username` {now} veces, más que las {was} de {pending}: la deuda solo puede bajar",
   "compiler.debt_down": "{file} ahora nombra `host` o `username` {now} veces (eran {was}): baja su deuda en {pending}",
   "compiler.stale_pending": "{pending} lista {file}, que ya no existe o ya es parte de una primitiva: quítalo",
-  "compiler.code.conformance": "conformidad"
+  "compiler.code.conformance": "conformidad",
+  "compiler.code.owned_in_use": "propio_en_use"
 }

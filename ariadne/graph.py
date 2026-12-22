@@ -13,12 +13,18 @@ from __future__ import annotations
 import difflib
 import json
 import os
+import re
+import shutil
+import signal
 import sys
+import tempfile
 import tomllib
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from . import tomledit
-from .core import SCHEMA, AriadneError, Lock, emit, load_config, paths, run, t
+from .core import (SCHEMA, AriadneError, Config, emit, git_dirs, load_config, paths, repo_lock, run, sha256,
+                   signals_raise, t)
 
 # The flake output with the graph, in order: Ariadne's own, then the one nixctl named.
 ATTRS = ("ariadne.graph", "nixctl.graph")
@@ -491,17 +497,49 @@ def _is_list(meta) -> bool:
     return meta.get("merge") == "union" or str(meta.get("type", "")).startswith("list of")
 
 
-def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: Path, texts: dict | None = None) -> dict:
-    """Work out an edit without writing it: {path, created, old, new, diff}. `texts`
-    (path → text) stands in for files an earlier edit of a batch already changed."""
+OWNED_KINDS = ("fragment", "effect")
+CHANGED, ALREADY = "changed", "already"
+
+
+def _read(full: Path) -> bytes | None:
+    try:
+        return full.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _text(data: bytes) -> str:
+    """A file's bytes as text the way `read_text` reads it (universal newlines)."""
+    return data.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _same(a, b) -> bool:
+    """Equal TOML values, type for type (`true` is not `1`)."""
+    def key(v):
+        return json.dumps(v, sort_keys=True, default=str)
+    return key(a) == key(b)
+
+
+def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: Path, texts: dict | None = None,
+              idempotent: bool = False) -> dict:
+    """Work out an edit without writing it: {path, created, old, new, diff, status,
+    old_sha256, sha256}. `texts` (path → text) stands in for files an earlier edit of a
+    batch already changed (their `old_sha256` is then None: the batch keeps the first).
+    `status` is "changed", or "already" when `idempotent` and the file already says what
+    the edit asks (then `new` is `old` and nothing is to be written); without
+    `idempotent` that case is graph_noop."""
     kind, names = parse_target(target)
     path = target_path(doc, kind, names)
     full = repo / path
-    created = not full.exists()
     if texts is not None and path in texts:
-        old = texts[path]
+        old, old_sha, created = texts[path], None, not full.exists()
     else:
-        old = "" if created else full.read_text(encoding="utf-8")
+        data = _read(full)
+        created, old_sha = data is None, sha256(data)
+        try:
+            old = "" if data is None else _text(data)
+        except UnicodeDecodeError as e:
+            raise AriadneError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
     try:
         current = tomllib.loads(old)
     except tomllib.TOMLDecodeError as e:
@@ -512,6 +550,13 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
 
     def from_nix(what):
         raise AriadneError("graph_from_nix", t("graph.from_nix", what=what, attr=nix["attr"], file=_nix_where(nix)))
+
+    def already(message):
+        """The postcondition holds: graph_noop, or with `idempotent` an edit that writes nothing."""
+        if not idempotent:
+            raise AriadneError("graph_noop", message)
+        return {"path": path, "created": False, "old": old, "new": old, "diff": "", "status": ALREADY,
+                "message": message, "old_sha256": old_sha, "sha256": old_sha}
 
     if op in ("attach", "detach", "off", "on"):
         name = value
@@ -528,12 +573,16 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
                 raise AriadneError("graph_self_include", t("graph.self_include", name=name))
             if op == "off" and kind in ("user", "user@host") and known[name][1] == "host":
                 raise AriadneError("graph_wrong_scope", t("graph.user_cuts_host", name=name))
+            if op == "attach" and known[name][0] in OWNED_KINDS:
+                # Never on without its origin (DESIGN §2.2; the compiler's owned_in_use).
+                origin = name.rpartition("/")[0]
+                raise AriadneError("graph_owned_in_use", t("graph.owned_in_use", name=name, kind=known[name][0], origin=origin))
             if name in listed:
-                raise AriadneError("graph_noop", t("graph.already_listed", name=name, list=key, path=path))
+                return already(t("graph.already_listed", name=name, list=key, path=path))
             table, new_value, remove = None, listed + [name], False
         else:
             if name not in listed:
-                raise AriadneError("graph_noop", t("graph.not_listed", name=name, list=key, path=path))
+                return already(t("graph.not_listed", name=name, list=key, path=path))
             rest = [x for x in listed if x != name]
             table, new_value, remove = None, rest, not rest
     else:
@@ -547,10 +596,12 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
                     or (op == "add" and value in theirs) or (op == "remove" and value in theirs and value not in (mine or [])):
                 from_nix(f"{ref}" + (f" ({value})" if op in ("add", "remove") else ""))
         if op == "set":
+            if idempotent and mine is not None and _same(mine, value):
+                return already(t("graph.already_value", ref=ref, value=_value(value), path=path))
             new_value, remove = value, False
         elif op == "unset":
             if mine is None:
-                raise AriadneError("graph_noop", t("graph.not_in_file", ref=ref, path=path))
+                return already(t("graph.not_in_file", ref=ref, path=path))
             new_value, remove = None, True
         elif op in ("add", "remove"):
             if not _is_list(meta):
@@ -558,11 +609,11 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
             mine = list(mine or [])
             if op == "add":
                 if value in mine:
-                    raise AriadneError("graph_noop", t("graph.already_in_list", item=value, ref=ref, path=path))
+                    return already(t("graph.already_in_list", item=value, ref=ref, path=path))
                 new_value, remove = mine + [value], False
             else:
                 if value not in mine:
-                    raise AriadneError("graph_noop", t("graph.not_in_list", item=value, ref=ref, path=path))
+                    return already(t("graph.not_in_list", item=value, ref=ref, path=path))
                 new_value, remove = [x for x in mine if x != value], False
         else:
             raise ValueError(op)
@@ -570,7 +621,8 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         new = tomledit.edit(old, table, key, new_value, remove=remove)
     except tomledit.TomlEditError as e:
         raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=str(e)))
-    return {"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new)}
+    return {"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new), "status": CHANGED,
+            "old_sha256": old_sha, "sha256": sha256(new.encode("utf-8"))}
 
 
 def _diff(path: str, old: str, new: str) -> str:
@@ -599,7 +651,7 @@ def _write(path: Path, data: str | bytes) -> None:
 
 
 def _git(repo: Path, *argv) -> None:
-    if (repo / ".git").exists():
+    if git_dirs(repo):
         run(["git", "-C", str(repo), *argv], timeout=30)
 
 
@@ -612,10 +664,16 @@ def _missing_dirs(repo: Path, full: Path) -> list[Path]:
     return out[::-1]
 
 
-def _restore(repo: Path, saved: list) -> None:
+def _restore(repo: Path, saved: list) -> list[str]:
     """Put every touched file back byte for byte; new files are unregistered and
-    removed, and so are the directories made for them."""
-    for rel, full, old, dirs in reversed(saved):
+    removed, and so are the directories made for them. A file that is no longer what
+    Ariadne wrote (someone else wrote it, or removed it, meanwhile) is left as it is:
+    returns those paths."""
+    foreign = []
+    for rel, full, old, dirs, wrote in reversed(saved):
+        if sha256(_read(full)) != wrote:
+            foreign.append(rel)
+            continue
         if old is None:
             _git(repo, "reset", "-q", "--", rel)
             full.unlink(missing_ok=True)
@@ -626,40 +684,76 @@ def _restore(repo: Path, saved: list) -> None:
                     break
         else:
             _write(full, old)
+    return sorted(foreign)
 
 
-def _apply_files(config, before: dict, edits: list, loader) -> dict:
-    """Write every edit, evaluate once, and undo all of them if that fails or a machine
-    gains an error. The caller holds Lock("graph"). The cache ends equal to the graph of
-    whatever is on disk afterwards."""
-    repo = config.repo
+def _concurrent(paths_: list[str], cause=None, *, base: str | None = None) -> dict:
+    message = (t("graph.differs_from_base", paths=", ".join(paths_), rev=base) if base is not None
+               else t("graph.concurrent_edit", paths=", ".join(paths_)))
+    return {"code": "graph_concurrent_edit", "message": message, "paths": paths_, "cause": cause}
+
+
+def _write_files(repo: Path, edits: list) -> tuple[list, dict | None]:
+    """Write every edit, each only if the file is still what was planned from (its
+    `old_sha256`, when the edit has one). Returns (saved, failure): on a file that
+    changed meanwhile, or a write that fails, what was written is undone and `failure`
+    is graph_concurrent_edit (or AriadneError graph_cannot_write is raised)."""
     saved = []
     try:
         for edit in edits:
             full = repo / edit["path"]
-            old = full.read_bytes() if full.exists() else None
+            old = _read(full)
+            if "old_sha256" in edit and sha256(old) != edit["old_sha256"]:
+                foreign = _restore(repo, saved)
+                return [], _concurrent(sorted({edit["path"], *foreign}))
             dirs = _missing_dirs(repo, full) if old is None else []
-            saved.append((edit["path"], full, old, dirs))
-            _write(full, edit["new"])
+            data = edit["new"].encode("utf-8")
+            saved.append((edit["path"], full, old, dirs, sha256(data)))
+            _write(full, data)
             if old is None:
                 _git(repo, "add", "--intent-to-add", "--", edit["path"])
     except OSError as e:
         _restore(repo, saved)
         raise AriadneError("graph_cannot_write", t("graph.cannot_write", path=saved[-1][0] if saved else "-", error=str(e)))
+    return saved, None
+
+
+def _apply_files(config, before: dict, edits: list, loader, *, cache: bool = True) -> dict:
+    """Write every edit, evaluate once, and undo all of them if that fails or a machine
+    gains an error. The caller holds the repository's lock (`repo_lock`). With `cache`,
+    the cache ends equal to the graph of whatever is on disk afterwards."""
+    repo = config.repo
+    saved, conflict = _write_files(repo, edits)
+    if conflict:
+        return {**NOTHING, "failure": conflict}
     try:
         after = (loader or load)(config)
         failure = None
     except AriadneError as e:
         after, failure = None, e
+    except BaseException:  # Ctrl-C, SIGTERM, SIGHUP before the edit was checked: undo it
+        _quiet_cleanup(lambda: _restore(repo, saved))
+        raise
     new_errors = sorted(_errors(after) - _errors(before)) if after else []
     if failure or new_errors:
-        _restore(repo, saved)
-        write_cache(before)
-        return {"written": False, "reverted": True,
-                "failure": {"code": failure.code, "message": failure.message} if failure else None,
+        cause = {"code": failure.code, "message": failure.message} if failure else None
+        foreign = _restore(repo, saved)
+        if foreign:
+            failure_doc = _concurrent(foreign, cause)
+            if cache:  # what is on disk now is nobody's graph we know: evaluate it again
+                try:
+                    evaluate(config, loader)
+                except AriadneError:
+                    pass
+        else:
+            failure_doc = cause
+            if cache:
+                write_cache(before)
+        return {"written": False, "reverted": True, "failure": failure_doc,
                 "new_errors": [{"host": h, "message": m} for h, m in new_errors],
                 "fixed_errors": 0, "new_warnings": []}
-    write_cache(after)
+    if cache:
+        write_cache(after)
     return {"written": True, "reverted": False, "failure": None, "new_errors": [],
             "fixed_errors": len(_errors(before) - _errors(after)),
             "new_warnings": [{"host": h, "message": m} for h, m in sorted(_warnings(after) - _warnings(before))]}
@@ -668,8 +762,160 @@ def _apply_files(config, before: dict, edits: list, loader) -> dict:
 def apply_edit(config, before: dict, edit: dict, loader=None) -> dict:
     """Write the edit, evaluate again, and undo it if it adds errors. A new file is
     registered with `git add --intent-to-add` so the flake sees it."""
-    with Lock("graph"):
+    with repo_lock(config.repo):
         return _apply_files(config, before, [edit], loader)
+
+
+# --- what the caller read (--expect) and a base revision (--base) -------------------
+
+HEX64 = re.compile(r"[0-9a-f]{64}")
+ABSENT = "absent"
+
+
+def _expect_path(raw: str) -> str:
+    rel = os.path.normpath(raw)
+    if not raw or os.path.isabs(rel) or rel == ".." or rel.startswith("../") or rel == ".":
+        raise AriadneError("graph_bad_expect", t("graph.bad_expect", value=raw))
+    return rel
+
+
+def _expect_hash(raw, value: str) -> str | None:
+    if raw is None or raw == ABSENT:
+        return None
+    if isinstance(raw, str) and HEX64.fullmatch(raw.lower()):
+        return raw.lower()
+    raise AriadneError("graph_bad_expect", t("graph.bad_expect", value=value))
+
+
+def parse_expect(values) -> dict:
+    """`--expect PATH=SHA256` (or PATH=absent), repeatable → {path: hash or None}."""
+    out = {}
+    for v in values or []:
+        path, sep, digest = v.rpartition("=")
+        if not sep:
+            raise AriadneError("graph_bad_expect", t("graph.bad_expect", value=v))
+        add_expect(out, path, _expect_hash(digest, v))
+    return out
+
+
+def add_expect(out: dict, path: str, digest) -> None:
+    rel = _expect_path(path)
+    if rel in out and out[rel] != digest:
+        raise AriadneError("graph_bad_expect", t("graph.expect_twice", path=rel))
+    out[rel] = digest
+
+
+def check_expect(repo: Path, expect: dict | None) -> None:
+    """Every expected file is as the caller read it, or graph_stale (nothing is written)."""
+    stale = sorted(p for p, want in (expect or {}).items() if sha256(_read(repo / p)) != want)
+    if stale:
+        raise AriadneError("graph_stale", t("graph.stale", paths=", ".join(stale)), paths=stale)
+
+
+def _git_out(repo: Path, *argv, timeout: float = 120) -> "object":
+    return run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *argv], timeout=timeout)
+
+
+def _quiet_cleanup(fn) -> None:
+    """Run `fn` with SIGINT, SIGTERM and SIGHUP held back, so a second signal cannot cut
+    the cleanup short; they arrive (and raise) once it is done."""
+    held = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    try:
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, held)
+    except (AttributeError, OSError, ValueError):
+        old = None
+    try:
+        fn()
+    finally:
+        if old is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+@contextmanager
+def base_checkout(repo: Path, rev: str):
+    """A temporary git worktree at `rev` (detached, hooks off) → (Config of the flake in
+    it, {"rev", "commit"}). It is removed on the way out, also on an error, Ctrl-C,
+    SIGTERM or SIGHUP (with `signals_raise`). Raises graph_base_needs_git |
+    graph_bad_base | graph_base_failed."""
+    repo = Path(repo).resolve()
+    if not git_dirs(repo):
+        raise AriadneError("graph_base_needs_git", t("graph.base_needs_git", path=str(repo)))
+    top = _git_out(repo, "rev-parse", "--show-toplevel")
+    found = _git_out(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
+    if not top.ok or not found.ok or not found.stdout.strip():
+        raise AriadneError("graph_bad_base", t("graph.bad_base", rev=rev))
+    commit = found.stdout.strip()
+    prefix = repo.relative_to(Path(top.stdout.strip()).resolve())
+    tmp = Path(tempfile.mkdtemp(prefix="ariadne-base-"))
+    tree = tmp / "checkout"
+
+    def cleanup():
+        _git_out(repo, "worktree", "remove", "--force", str(tree), timeout=60)
+        shutil.rmtree(tmp, ignore_errors=True)
+        _git_out(repo, "worktree", "prune", timeout=60)
+
+    try:
+        made = _git_out(repo, "worktree", "add", "--detach", "--quiet", str(tree), commit, timeout=600)
+        if not made.ok:
+            raise AriadneError("graph_base_failed", t("graph.base_failed", rev=rev, error=_tail(made.stderr) or "-"))
+        yield Config(repo=tree / prefix), {"rev": rev, "commit": commit}
+    finally:
+        _quiet_cleanup(cleanup)
+
+
+def _write_main(config, files: list, result: dict, loader, rev: str) -> dict:
+    """After a --base check: write the files into the main checkout, every one only if it
+    is byte for byte what it is at the base revision (what the edits were planned and
+    checked on), else nothing at all is written (graph_concurrent_edit). Then the cache
+    is the main checkout's graph, evaluated again (left as it was if that fails)."""
+    repo = config.repo
+    differ = sorted(f["path"] for f in files if sha256(_read(repo / f["path"])) != f["old_sha256"])
+    if differ:
+        return {**NOTHING, "failure": _concurrent(differ, base=rev)}
+    _, conflict = _write_files(repo, files)
+    if conflict:
+        return {**NOTHING, "failure": conflict}
+    try:
+        evaluate(config, loader)
+    except AriadneError:
+        pass
+    return result
+
+
+def run_edits(config, planner, *, yes: bool, expect: dict | None = None, base: str | None = None, loader=None):
+    """Evaluate, plan and (with `yes`) write and check, under the repository's lock.
+    `planner(doc, repo)` → (files to write, statuses). Returns (files, statuses, result,
+    base info or None). Everything that reads the files happens under the lock (with
+    `yes`), so a plan is never made from files that change before it is written."""
+    if base is not None:
+        with signals_raise(), (repo_lock(config.repo) if yes else nullcontext()):
+            check_expect(config.repo, expect)
+            with base_checkout(config.repo, base) as (tree, info):
+                before = (loader or load)(tree)
+                files, statuses = planner(before, tree.repo)
+                if not yes or not files:
+                    return files, statuses, dict(NOTHING), info
+                result = _apply_files(tree, before, files, loader, cache=False)
+            if result["written"]:
+                check_expect(config.repo, expect)
+                result = _write_main(config, files, result, loader, base)
+            return files, statuses, result, info
+    if not yes:
+        check_expect(config.repo, expect)
+        before = evaluate(config, loader)
+        files, statuses = planner(before, config.repo)
+        return files, statuses, dict(NOTHING), None
+    with signals_raise(), repo_lock(config.repo):
+        check_expect(config.repo, expect)
+        before = evaluate(config, loader)
+        check_expect(config.repo, expect)  # again: evaluating takes a while, and not every writer locks
+        files, statuses = planner(before, config.repo)
+        result = _apply_files(config, before, files, loader) if files else dict(NOTHING)
+        return files, statuses, result, None
+
+
+def _exit(result) -> int:
+    return 1 if result["reverted"] or result["failure"] else 0
 
 
 # --- batches -------------------------------------------------------------------------
@@ -680,11 +926,13 @@ NOTHING = {"written": False, "reverted": False, "failure": None, "new_errors": [
 
 
 class BatchError(AriadneError):
-    """An edit of a batch that cannot be planned: `index` is its place in the array."""
+    """An edit of a batch that cannot be planned: `index` is its place in the array,
+    `detail` the message the single op would give."""
 
-    def __init__(self, index: int | None, code: str, message: str):
-        super().__init__(code, message)
+    def __init__(self, index: int | None, code: str, message: str, detail: str | None = None, **fields):
+        super().__init__(code, message, **fields)
         self.index = index
+        self.detail = detail if detail is not None else message
 
 
 def op_value(op: str, args: dict) -> tuple[str | None, object]:
@@ -698,13 +946,26 @@ def op_value(op: str, args: dict) -> tuple[str | None, object]:
     return None, args["name"]
 
 
-def parse_batch(text: str) -> list[tuple[str, str, dict]]:
-    """The batch on stdin: [{"op", "target", "args": [str…]}] → [(op, target, {name: arg})].
-    Other keys (a `label`, say) are ignored. Raises BatchError graph_batch_invalid."""
+def parse_batch_doc(text: str) -> tuple[list[tuple[str, str, dict]], dict]:
+    """The batch on stdin → (edits, expect). Either an array of edits
+    [{"op", "target", "args": [str…]}], or an object {"edits": [...], "expect": {path:
+    sha256 or null}}. Other keys (a `label`, say) are ignored. Raises BatchError
+    graph_batch_invalid."""
     try:
         raw = json.loads(text)
     except ValueError as e:
         raise BatchError(None, "graph_batch_invalid", t("graph.batch_not_json", error=str(e)))
+    expect: dict = {}
+    if isinstance(raw, dict):
+        given = raw.get("expect", {})
+        if not isinstance(given, dict):
+            raise BatchError(None, "graph_batch_invalid", t("graph.batch_bad_expect"))
+        try:
+            for path, digest in given.items():
+                add_expect(expect, path, _expect_hash(digest, f"{path}={digest}"))
+        except AriadneError as e:
+            raise BatchError(None, "graph_batch_invalid", e.message)
+        raw = raw.get("edits")
     if not isinstance(raw, list):
         raise BatchError(None, "graph_batch_invalid", t("graph.batch_not_list"))
     out = []
@@ -722,65 +983,93 @@ def parse_batch(text: str) -> list[tuple[str, str, dict]]:
         if not isinstance(args, list) or len(args) != len(want) or not all(isinstance(a, str) for a in args):
             raise bad(t("graph.batch_args", op=op, n=len(want), names=" ".join(w.upper() for w in want)))
         out.append((op, target, dict(zip(want, args))))
-    return out
+    return out, expect
 
 
-def plan_batch(doc, ops: list, *, repo: Path) -> list[dict]:
-    """Plan every edit in order on the files as the earlier ones left them. Returns one
-    entry per file that ends different: {path, created, old, new, diff}, `old` being the
-    file on disk and `diff` covering all its changes. An edit that fails (an unknown name,
-    the wrong scope, a noop given the edits before it…) fails the whole batch: BatchError
-    with its index, and the code and message the single op would give."""
-    texts, first, order = {}, {}, []
+def parse_batch(text: str) -> list[tuple[str, str, dict]]:
+    """The edits of the batch on stdin (parse_batch_doc without `expect`)."""
+    return parse_batch_doc(text)[0]
+
+
+def plan_batch_status(doc, ops: list, *, repo: Path, idempotent: bool = False) -> tuple[list[dict], list[str]]:
+    """plan_batch, and the status of every edit ("changed" or, with `idempotent`,
+    "already")."""
+    texts, first, order, statuses = {}, {}, [], []
     for i, (op, target, args) in enumerate(ops):
         try:
             ref, value = op_value(op, args)
-            e = plan_edit(doc, op, target, ref, value, repo=repo, texts=texts)
+            e = plan_edit(doc, op, target, ref, value, repo=repo, texts=texts, idempotent=idempotent)
         except AriadneError as err:
-            raise BatchError(i, err.code, t("graph.batch_item", index=i, message=f"{op} {target}: {err.message}"))
+            raise BatchError(i, err.code, t("graph.batch_item", index=i, message=f"{op} {target}: {err.message}"),
+                             detail=err.message)
+        statuses.append(e["status"])
+        if e["status"] == ALREADY:
+            continue
         if e["path"] not in first:
-            first[e["path"]] = (e["old"], e["created"])
+            first[e["path"]] = (e["old"], e["created"], e["old_sha256"])
             order.append(e["path"])
         texts[e["path"]] = e["new"]
     out = []
     for path in order:
-        old, created = first[path]
+        old, created, old_sha = first[path]
         new = texts[path]
         if new != old:
-            out.append({"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new)})
-    return out
+            out.append({"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new),
+                        "old_sha256": old_sha, "sha256": sha256(new.encode("utf-8"))})
+    return out, statuses
 
 
-def run_batch(config, ops: list, *, yes: bool, loader=None) -> tuple[list, dict]:
-    """Plan a parsed batch and, with `yes`, apply it under one Lock("graph") and one
+def plan_batch(doc, ops: list, *, repo: Path, idempotent: bool = False) -> list[dict]:
+    """Plan every edit in order on the files as the earlier ones left them. Returns one
+    entry per file that ends different: {path, created, old, new, diff, old_sha256,
+    sha256}, `old` being the file on disk and `diff` covering all its changes. An edit
+    that fails (an unknown name, the wrong scope, a noop given the edits before it…)
+    fails the whole batch: BatchError with its index, and the code and message the
+    single op would give. With `idempotent`, an edit whose postcondition already holds
+    is no failure: it changes nothing."""
+    return plan_batch_status(doc, ops, repo=repo, idempotent=idempotent)[0]
+
+
+def _run_batch(config, ops: list, *, yes: bool, loader=None, expect=None, base=None, idempotent=False):
+    def planner(doc, repo):
+        return plan_batch_status(doc, ops, repo=repo, idempotent=idempotent)
+    return run_edits(config, planner, yes=yes, expect=expect, base=base, loader=loader)
+
+
+def run_batch(config, ops: list, *, yes: bool, loader=None, expect=None, base=None, idempotent=False) -> tuple[list, dict]:
+    """Plan a parsed batch and, with `yes`, apply it under the repository's lock and one
     evaluation. Returns (files, result)."""
-    if not yes:
-        before = evaluate(config, loader)
-        return plan_batch(before, ops, repo=config.repo), dict(NOTHING)
-    with Lock("graph"):
-        before = evaluate(config, loader)
-        files = plan_batch(before, ops, repo=config.repo)
-        if not files:
-            return files, dict(NOTHING)
-        return files, _apply_files(config, before, files, loader)
+    files, _, result, _ = _run_batch(config, ops, yes=yes, loader=loader, expect=expect, base=base, idempotent=idempotent)
+    return files, result
+
+
+def _file_doc(f) -> dict:
+    return {"file": f["path"], "created": f["created"], "diff": f["diff"],
+            "old_sha256": f["old_sha256"], "sha256": f["sha256"]}
 
 
 def _batch_cmd(args) -> int:
     config = load_config(args.flake)
     try:
-        ops = parse_batch(sys.stdin.read())
-        files, result = run_batch(config, ops, yes=args.yes)
-    except BatchError as e:
+        expect = parse_expect(args.expect)
+        ops, more = parse_batch_doc(sys.stdin.read())
+        for path, digest in more.items():
+            add_expect(expect, path, digest)
+        files, statuses, result, base = _run_batch(config, ops, yes=args.yes, expect=expect, base=args.base,
+                                                   idempotent=args.idempotent)
+    except AriadneError as e:
         if args.json:
-            emit({"schema": SCHEMA, "op": "batch", "error": {"code": e.code, "message": e.message, "index": e.index}})
+            emit({"schema": SCHEMA, "op": "batch", "error": {**e.document(), "index": getattr(e, "index", None)}})
         else:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     if args.json:
-        emit({"schema": SCHEMA, "op": "batch", "count": len(ops),
-              "files": [{"file": f["path"], "created": f["created"], "diff": f["diff"]} for f in files], **result})
-        return 1 if result["reverted"] else 0
+        emit({"schema": SCHEMA, "op": "batch", "count": len(ops), "files": [_file_doc(f) for f in files],
+              "statuses": statuses, "base": base, **result})
+        return _exit(result)
     paths_ = ", ".join(f["path"] for f in files)
+    if base:
+        print(t("graph.base_checked", rev=base["rev"], commit=base["commit"][:12]))
     for f in files:
         print(f["diff"].rstrip("\n"))
     if not files:
@@ -790,15 +1079,20 @@ def _batch_cmd(args) -> int:
     elif result["reverted"]:
         print(t("graph.batch_reverted", paths=paths_))
         _print_problems(result)
+    elif result["failure"]:
+        _print_problems(result)
     else:
         print(t("graph.batch_written", paths=paths_))
         _print_written(result)
-    return 1 if result["reverted"] else 0
+    return _exit(result)
 
 
 def _print_problems(result) -> None:
     if result["failure"]:
         print("  " + result["failure"]["message"].replace("\n", "\n  "))
+        cause = result["failure"].get("cause")
+        if cause:
+            print("  " + cause["message"].replace("\n", "\n  "))
     for e in result["new_errors"]:
         print(f"  {e['host']}: " + e["message"].replace("\n", "\n  "))
 
@@ -813,26 +1107,48 @@ def _print_written(result) -> None:
 
 def _edit_cmd(args) -> int:
     config = load_config(args.flake)
-    before = evaluate(config)
     op = args.spec_op
     ref, value = op_value(op, {name: getattr(args, name) for name in OP_ARGS[op]})
-    edit = plan_edit(before, op, args.target, ref, value, repo=config.repo)
-    result = dict(NOTHING)
-    if args.yes:
-        result = apply_edit(config, before, edit)
+    expect = parse_expect(args.expect)
+    planned = {}
+
+    def planner(doc, repo):
+        e = plan_edit(doc, op, args.target, ref, value, repo=repo, idempotent=args.idempotent)
+        planned["edit"] = e
+        return ([] if e["status"] == ALREADY else [e]), [e["status"]]
+
+    _, _, result, base = run_edits(config, planner, yes=args.yes, expect=expect, base=args.base)
+    edit = planned["edit"]
     if args.json:
-        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"], **result})
+        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"],
+              "status": edit["status"], "old_sha256": edit["old_sha256"], "sha256": edit["sha256"], "base": base,
+              **result})
+        return _exit(result)
+    if base:
+        print(t("graph.base_checked", rev=base["rev"], commit=base["commit"][:12]))
+    if edit["status"] == ALREADY:
+        print(edit["message"] + " " + t("graph.already"))
+        return 0
+    print(edit["diff"].rstrip("\n") or t("graph.no_diff"))
+    if not args.yes:
+        print(t("graph.dry_run"))
+    elif result["reverted"]:
+        print(t("graph.reverted", path=edit["path"]))
+        _print_problems(result)
+    elif result["failure"]:
+        _print_problems(result)
     else:
-        print(edit["diff"].rstrip("\n") or t("graph.no_diff"))
-        if not args.yes:
-            print(t("graph.dry_run"))
-        elif result["reverted"]:
-            print(t("graph.reverted", path=edit["path"]))
-            _print_problems(result)
-        else:
-            print(t("graph.written", path=edit["path"]))
-            _print_written(result)
-    return 1 if result["reverted"] else 0
+        print(t("graph.written", path=edit["path"]))
+        _print_written(result)
+    return _exit(result)
+
+
+def _guard_options(p) -> None:
+    p.add_argument("--yes", action="store_true", help=t("graph.opt_yes"))
+    p.add_argument("--expect", action="append", metavar="PATH=SHA256", default=[], help=t("graph.opt_expect"))
+    p.add_argument("--base", metavar="REV", help=t("graph.opt_base"))
+    p.add_argument("--idempotent", action="store_true", help=t("graph.opt_idempotent"))
+    p.add_argument("--json", action="store_true")
 
 
 def register(sub) -> None:
@@ -862,8 +1178,7 @@ def register(sub) -> None:
         p.add_argument("target", metavar="TARGET", help=t("graph.opt_target"))
         for arg, metavar in positional:
             p.add_argument(arg, metavar=metavar)
-        p.add_argument("--yes", action="store_true", help=t("graph.opt_yes"))
-        p.add_argument("--json", action="store_true")
+        _guard_options(p)
         p.set_defaults(func=_edit_cmd)
 
     op("set", ("slot", "PRIMITIVE.SLOT"), ("value", "VALUE"))
@@ -876,6 +1191,5 @@ def register(sub) -> None:
     op("on", ("name", "NODE"))
 
     b = ops.add_parser("batch", help=t("graph.op_batch"))
-    b.add_argument("--yes", action="store_true", help=t("graph.opt_yes"))
-    b.add_argument("--json", action="store_true")
+    _guard_options(b)
     b.set_defaults(func=_batch_cmd)

@@ -6,18 +6,25 @@ arguments swaps every pair (on/off, from/to, before/after, gained/lost, new/fixe
 added/removed) and nothing else. `render` turns it into text, a summary first
 ("removes ghostty on desktop and laptop") and then the details per destination.
 
-The CLI reads two graph files (`--graphs A B`); comparing two revisions of a flake is
-planned in docs/CONTRACT.md §5.
+The CLI compares two graph files (`--graphs A B`), or revisions of the flake
+(`REV1 [REV2]`, the working tree when REV2 is left out): each revision is evaluated in a
+temporary worktree (graph.base_checkout, the machinery of `spec --base`) and kept in a
+per-revision cache, `$XDG_CACHE_HOME/ariadne/rev/<schema>/<commit>-<lock>.json`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import subprocess
 from pathlib import Path
 
-from .core import SCHEMA, AriadneError, emit, t
+from .core import SCHEMA, AriadneError, emit, git_dirs, load_config, paths, t
 
-__all__ = ["diff", "is_empty", "render", "register"]
+__all__ = ["diff", "is_empty", "render", "register", "graph_of_rev", "rev_cache_path"]
+
+REV_CACHE_KEEP = 64  # per-revision graphs kept, newest first
 
 
 # --- helpers ------------------------------------------------------------------------
@@ -221,6 +228,7 @@ def diff(before: dict, after: dict, host: str | None = None) -> dict:
         "roles": _holders(before, after),
         "legacy_debt": _legacy(before, after),
         "changes": dests,
+        "revs": None,  # what was compared, when it was revisions (the CLI fills it)
     }
     doc["empty"] = is_empty(doc)
     return doc
@@ -309,10 +317,19 @@ def _summary(d: dict) -> list[str]:
     return lines
 
 
+def _rev_text(r: dict) -> str:
+    if r["commit"] is None:
+        return t("diff.worktree")
+    return f"{r['rev']} ({r['commit'][:12]})"
+
+
 def render(d: dict) -> str:
+    head = []
+    if d.get("revs"):
+        head = [t("diff.revs", before=_rev_text(d["revs"]["before"]), after=_rev_text(d["revs"]["after"]))]
     if d["empty"]:
-        return t("diff.empty") + "\n"
-    out = [t("diff.summary")]
+        return "\n".join(head + [t("diff.empty")]) + "\n"
+    out = head + [t("diff.summary")]
     out += [f"  {line}" for line in _summary(d)]
     for c in d["changes"]:
         out += ["", c["target"]]
@@ -372,12 +389,118 @@ def _read(path: str) -> dict:
     return doc
 
 
+# --- revisions ----------------------------------------------------------------------
+
+def _git(repo: Path, *argv) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo), *argv],
+                              capture_output=True, timeout=120, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(argv, 127, b"", str(e).encode())
+
+
+def _commit(repo: Path, rev: str) -> str:
+    """The full hash of `rev` (any commit-ish). Raises diff_unknown_rev."""
+    if not git_dirs(repo):
+        raise AriadneError("graph_base_needs_git", t("graph.base_needs_git", path=str(repo)))
+    r = _git(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
+    commit = r.stdout.decode(errors="replace").strip()
+    if r.returncode != 0 or not commit:
+        raise AriadneError("diff_unknown_rev", t("diff.unknown_rev", rev=rev))
+    return commit
+
+
+def _lock_key(repo: Path, commit: str) -> str:
+    """The first 16 hex digits of the SHA-256 of the flake's flake.lock at `commit`
+    (`nolock` without one)."""
+    prefix = _git(repo, "rev-parse", "--show-prefix").stdout.decode(errors="replace").strip()
+    r = _git(repo, "cat-file", "blob", f"{commit}:{prefix}flake.lock")
+    return hashlib.sha256(r.stdout).hexdigest()[:16] if r.returncode == 0 else "nolock"
+
+
+def rev_cache_path(commit: str, lock: str) -> Path:
+    return paths().cache_dir / "rev" / str(SCHEMA) / f"{commit}-{lock}.json"
+
+
+def _graph_at(config, commit: str, rev: str) -> dict:
+    """The graph of `commit`, evaluated in a temporary worktree (graph.base_checkout:
+    removed on every way out). A failing evaluation is graph_eval_failed naming `rev`."""
+    from . import graph
+    with graph.base_checkout(config.repo, commit) as (tree, _):
+        try:
+            return graph.load(tree)
+        except AriadneError as e:
+            if e.code != "graph_eval_failed":
+                raise
+            raise AriadneError(e.code, t("diff.eval_failed_at", rev=rev, error=e.message))
+
+
+def _read_cached(path: Path) -> dict | None:
+    from .graph import validate
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        validate(doc)
+        return doc
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, AriadneError):
+        try:
+            path.unlink()  # corrupt or of another shape: evaluate again
+        except OSError:
+            pass
+        return None
+
+
+def _write_cached(path: Path, doc: dict) -> None:
+    """Atomically (a temporary file and a rename); then keep the REV_CACHE_KEEP newest.
+    Best effort: a cache that cannot be written does not fail the command."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps(doc, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        entries = sorted((p for p in path.parent.glob("*.json")), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in entries[REV_CACHE_KEEP:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def graph_of_rev(config, rev: str) -> tuple[dict, dict]:
+    """(graph, {"rev", "commit"}) of a revision of the flake, from the per-revision cache
+    when it has it. Raises diff_unknown_rev, graph_base_needs_git, graph_eval_failed…"""
+    commit = _commit(config.repo, rev)
+    path = rev_cache_path(commit, _lock_key(config.repo, commit))
+    doc = _read_cached(path)
+    if doc is None:
+        doc = _graph_at(config, commit, rev)
+        _write_cached(path, doc)
+    return doc, {"rev": rev, "commit": commit}
+
+
+def _between_revs(config, revs: list[str]) -> tuple[dict, dict, dict]:
+    from . import graph
+    before, b = graph_of_rev(config, revs[0])
+    if len(revs) == 2:
+        after, a = graph_of_rev(config, revs[1])
+    else:  # the working tree as it is on disk; it refreshes cache_dir/graph.json (§1.1)
+        after, a = graph.evaluate(config), {"rev": None, "commit": None}
+    return before, after, {"before": b, "after": a}
+
+
 def _diff_cmd(args) -> int:
-    before, after = (_read(p) for p in args.graphs)
+    if bool(args.graphs) == bool(args.revs) or len(args.revs) > 2:
+        args._parser.error(t("diff.usage"))
+    revs = None
+    if args.graphs:
+        before, after = (_read(p) for p in args.graphs)
+    else:
+        before, after, revs = _between_revs(load_config(args.flake), args.revs)
     if args.host is not None and args.host not in before["hosts"] and args.host not in after["hosts"]:
         known = sorted(set(before["hosts"]) | set(after["hosts"]))
         raise AriadneError("graph_unknown_host", t("graph.unknown_host", host=args.host, hosts=", ".join(known)))
     d = diff(before, after, args.host)
+    d["revs"] = revs
     if args.json:
         emit(d)
     else:
@@ -387,7 +510,8 @@ def _diff_cmd(args) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("diff", help=t("diff.cmd"))
-    p.add_argument("--graphs", nargs=2, metavar=("BEFORE", "AFTER"), required=True, help=t("diff.opt_graphs"))
+    p.add_argument("revs", nargs="*", metavar="REV", help=t("diff.opt_revs"))
+    p.add_argument("--graphs", nargs=2, metavar=("BEFORE", "AFTER"), help=t("diff.opt_graphs"))
     p.add_argument("--host", help=t("diff.opt_host"))
     p.add_argument("--json", action="store_true")
-    p.set_defaults(func=_diff_cmd)
+    p.set_defaults(func=_diff_cmd, _parser=p)

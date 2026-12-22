@@ -46,7 +46,7 @@ def only(d, target):
     rest = {k: v for k, v in d.items() if k not in ("changes", "empty")}
     assert rest == {"schema": 2, "host": d["host"], "destinations": {"added": [], "removed": []},
                     "catalog": {"added": [], "removed": []}, "sets": {"added": [], "removed": [], "changed": []},
-                    "roles": [], "legacy_debt": None}
+                    "roles": [], "legacy_debt": None, "revs": None}
     assert d["empty"] is False
     return changes(d)[target]
 
@@ -399,3 +399,176 @@ def test_the_example_in_the_spec_is_valid():
     spec = (ROOT / "docs" / "SPEC.md").read_text(encoding="utf-8")
     block = spec[spec.index("### 1.7"):].split("```json", 1)[1].split("```", 1)[0]
     valid(json.loads(block))
+
+
+# --- revisions: `ariadne diff REV1 [REV2]` -------------------------------------------
+
+import shutil  # noqa: E402
+import subprocess  # noqa: E402
+
+from ariadne import diff as diff_mod, graph  # noqa: E402
+from ariadne.core import AriadneError, Config  # noqa: E402
+
+needs_git = pytest.mark.skipif(not shutil.which("git"), reason="needs git")
+
+
+def git(root, *argv):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *argv],
+                          capture_output=True, text=True, check=True).stdout.strip()
+
+
+@pytest.fixture
+def revs(tmp_path, monkeypatch):
+    """A throwaway repository with two commits (a flake whose graph a fake builds from
+    one file), and a fake `_graph_at` that counts its calls."""
+    import tempfile
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    root = tmp_path / "flake"
+    root.mkdir()
+    (root / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    (root / "flake.lock").write_text('{"version": 7}\n')
+    (root / "which").write_text("repo\n")
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "one")
+    first = git(root, "rev-parse", "HEAD")
+    (root / "which").write_text("roles\n")
+    git(root, "commit", "-qam", "two")
+    second = git(root, "rev-parse", "HEAD")
+    calls = []
+
+    def graph_at(config, commit, rev):
+        calls.append(commit)
+        name = git(root, "show", f"{commit}:which")
+        return load(name)
+
+    real = diff_mod._graph_at
+    monkeypatch.setattr(diff_mod, "_graph_at", graph_at)
+    monkeypatch.setattr(graph, "load", lambda cfg: load((Path(cfg.repo) / "which").read_text().strip()))
+    yield {"root": root, "first": first, "second": second, "calls": calls, "tmp": tmp, "graph_at": real}
+
+
+def run_diff(root, *argv):
+    import io
+    from contextlib import redirect_stdout
+    out = io.StringIO()
+    with redirect_stdout(out):
+        code = cli.main(["--lang", "en", "--flake", str(root), "diff", *argv])
+    return code, out.getvalue()
+
+
+@needs_git
+def test_two_revisions_are_compared_and_cached(revs):
+    root, first, second = revs["root"], revs["first"], revs["second"]
+    code, out = run_diff(root, "HEAD~1", "HEAD", "--json")
+    d = json.loads(out)
+    assert code == 0 and valid(d)
+    assert d["revs"] == {"before": {"rev": "HEAD~1", "commit": first}, "after": {"rev": "HEAD", "commit": second}}
+    assert {**d, "revs": None} == diff(load("repo"), load("roles"))
+    assert revs["calls"] == [first, second]
+    lock = diff_mod._lock_key(root, first)
+    assert len(lock) == 16 and diff_mod.rev_cache_path(first, lock).is_file()
+    code, again = run_diff(root, "HEAD~1", "HEAD", "--json")
+    assert json.loads(again) == d and revs["calls"] == [first, second]  # both from the cache
+    code, text = run_diff(root, "HEAD~1", "HEAD")
+    assert text.splitlines()[0] == f"HEAD~1 ({first[:12]}) → HEAD ({second[:12]})"
+
+
+@needs_git
+def test_one_revision_is_compared_with_the_working_tree(revs):
+    root = revs["root"]
+    (root / "which").write_text("repo\n")  # uncommitted: back to the first graph
+    code, out = run_diff(root, "HEAD", "--json")
+    d = json.loads(out)
+    assert d["revs"]["after"] == {"rev": None, "commit": None}
+    assert {**d, "revs": None} == diff(load("roles"), load("repo"))
+    assert revs["calls"] == [revs["second"]]  # the working tree is evaluated, never cached
+    assert json.loads(graph.cache_path().read_text()) == load("repo")  # and refreshes graph.json
+    assert run_diff(root, "HEAD")[1].splitlines()[0].endswith("→ the working tree")
+
+
+@needs_git
+def test_another_lock_is_another_entry(revs):
+    root = revs["root"]
+    run_diff(root, "HEAD", "HEAD", "--json")
+    (root / "flake.lock").write_text('{"version": 7, "other": true}\n')
+    git(root, "commit", "-qam", "lock")
+    third = git(root, "rev-parse", "HEAD")
+    assert diff_mod._lock_key(root, third) != diff_mod._lock_key(root, revs["second"])
+    run_diff(root, "HEAD", "HEAD", "--json")
+    assert revs["calls"] == [revs["second"], third]
+    (root / "flake.lock").unlink()
+    git(root, "commit", "-qam", "no lock")
+    assert diff_mod._lock_key(root, git(root, "rev-parse", "HEAD")) == "nolock"
+
+
+@needs_git
+@pytest.mark.parametrize("bad", ["{", '{"schema": 1}'])
+def test_a_corrupt_cache_entry_is_rebuilt(revs, bad):
+    root, second = revs["root"], revs["second"]
+    run_diff(root, "HEAD", "HEAD", "--json")
+    path = diff_mod.rev_cache_path(second, diff_mod._lock_key(root, second))
+    path.write_text(bad)
+    code, out = run_diff(root, "HEAD", "HEAD", "--json")
+    assert code == 0 and json.loads(out)["empty"] is True
+    assert revs["calls"] == [second, second] and json.loads(path.read_text()) == load("roles")
+
+
+@needs_git
+def test_the_cache_keeps_the_newest(revs, monkeypatch):
+    monkeypatch.setattr(diff_mod, "REV_CACHE_KEEP", 2)
+    root = revs["root"]
+    for i in range(3):
+        git(root, "commit", "-q", "--allow-empty", "-m", f"empty {i}")
+        run_diff(root, "HEAD", "HEAD", "--json")
+    commits = git(root, "log", "--format=%H", "-3").split()
+    left = sorted(p.name.split("-")[0] for p in diff_mod.rev_cache_path("x", "y").parent.glob("*.json"))
+    assert left == sorted(commits[:2])
+
+
+@needs_git
+@pytest.mark.parametrize("argv, code", [(["nope"], "diff_unknown_rev"), (["HEAD", "nope"], "diff_unknown_rev"),
+                                        (["HEAD^{tree}"], "diff_unknown_rev")])
+def test_an_unknown_revision(revs, argv, code):
+    c, out = run_diff(revs["root"], *argv, "--json")
+    assert c == 2 and json.loads(out)["error"]["code"] == code
+
+
+@pytest.mark.parametrize("argv", [[], ["a", "b", "c"], ["a", "--graphs", "x", "y"]])
+def test_revisions_or_graphs_not_both_nor_neither(tmp_path, argv, capsys):
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--flake", str(tmp_path), "diff", *argv])
+    assert e.value.code == 2
+
+
+def test_revisions_need_git(tmp_path):
+    (tmp_path / "flake.nix").write_text("{ }\n")
+    c, out = run_diff(tmp_path, "HEAD", "--json")
+    assert c == 2 and json.loads(out)["error"]["code"] == "graph_base_needs_git"
+
+
+@needs_git
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_temporary_worktree_is_gone_afterwards(revs, monkeypatch, fails):
+    root = revs["root"]
+    monkeypatch.setattr(diff_mod, "_graph_at", revs["graph_at"])  # the real one, with graph.load faked below
+    seen = []
+
+    def load_(cfg):
+        seen.append(Path(cfg.repo))
+        assert git(root, "worktree", "list", "--porcelain").count("worktree ") == 2
+        if fails:
+            raise AriadneError("graph_eval_failed", "boom")
+        return load("repo")
+    monkeypatch.setattr(graph, "load", load_)
+    doc = None
+    try:
+        doc, info = diff_mod.graph_of_rev(Config(repo=root), "HEAD~1")
+    except AriadneError as e:
+        assert fails and e.code == "graph_eval_failed" and "HEAD~1" in e.message and "boom" in e.message
+    assert (doc is None) == fails and seen and seen[0] != root
+    assert git(root, "worktree", "list", "--porcelain").count("worktree ") == 1
+    assert list(revs["tmp"].iterdir()) == []

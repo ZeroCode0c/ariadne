@@ -36,5 +36,11 @@
   "diff.src.default": "default",
   "diff.src.set": "set {set} ({file})",
   "diff.src.role": "role {role} of set {set} ({file})",
-  "diff.src.nix": "{attr} ({file})"
+  "diff.src.nix": "{attr} ({file})",
+  "diff.opt_revs": "one or two revisions of the flake (commits, branches, tags): REV1 against the working tree, or REV1 against REV2",
+  "diff.usage": "give two revisions or fewer (REV1 [REV2]), or --graphs BEFORE AFTER, not both",
+  "diff.unknown_rev": "Not a commit in this repository: {rev}.",
+  "diff.eval_failed_at": "The graph of {rev} does not evaluate: {error}",
+  "diff.revs": "{before} → {after}",
+  "diff.worktree": "the working tree"
 }

@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `ariadne diff REV1 [REV2]`: the diff between two revisions of the flake, or a
+  revision and the working tree, each evaluated in a temporary worktree and kept in a
+  per-revision cache (`$XDG_CACHE_HOME/ariadne/rev/<schema>/<commit>-<lock>.json`);
+  the diff document gains `revs`; `diff_unknown_rev`.
 - The scope warning `graph_wide_effect` in every `spec` and `spec batch` result
   (`warnings`, and a warning line in text): a narrowing edit (`off`, `detach`,
   `unset`, `remove`) of a set or a `user.toml` that changes two or more destinations

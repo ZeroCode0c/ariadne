@@ -210,6 +210,7 @@ user brings through their own `use`, even when the host brings them too.
 | `check` | per machine: ok / errors / warnings; exit 1 if any error | `{"schema":2,"ok","hosts":{H:{"ok","errors","warnings"}}}` |
 | `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓ | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
 | `diff --graphs A B [--host H]` | what changes from A to B, summary first (§1.7) | the diff document (§1.7) |
+| `diff REV1 [REV2] [--host H]` | the same between two revisions of the flake, or a revision and the working tree (§1.7) | the diff document with `revs` |
 
 A user-scope slot needs `--user` unless the machine hosts exactly one user.
 
@@ -600,9 +601,26 @@ anything, and exits 0 whether or not something changes. `--host H` keeps only `H
 its users (`graph_unknown_host` if neither document has it); the top level is always
 whole. The diff is a pure function of the two documents (`ariadne/diff.py`, `diff(before,
 after, host=None)`), so a tool that already holds both graphs (nixctl, before applying
-changes it received) gets the same answer. Comparing two revisions of a flake without
-writing the graphs by hand (`ariadne diff REV1 REV2`) is not in the contract yet
-([CONTRACT.md](CONTRACT.md) §5).
+changes it received) gets the same answer.
+
+**Revisions.** `ariadne diff REV1 [REV2] [--host H] [--json]` compares revisions of the
+flake instead (either form, not both; neither, or more than two revisions, is a usage
+error, exit 2). REV1 is before; after is REV2, or without it the **working tree** as it
+is on disk (uncommitted edits included; evaluated like `graph`, so it refreshes
+`cache_dir/graph.json`, §1.1). Each revision is resolved in the flake's repository with
+`git rev-parse --verify REV^{commit}` (not a commit: `diff_unknown_rev`; not a git
+checkout: `graph_base_needs_git`) and evaluated in a temporary worktree of that commit,
+made and removed as for `spec --base` (§1.4); a graph that does not evaluate there is
+`graph_eval_failed` naming the revision. A revision's graph never touches
+`cache_dir/graph.json`; it is kept instead in a **per-revision cache**,
+`cache_dir/rev/<schema>/<commit>-<lock>.json` (`$XDG_CACHE_HOME/ariadne/rev/2/…`), with
+`<commit>` the full hash and `<lock>` the first 16 hex digits of the SHA-256 of the
+flake's `flake.lock` at that commit (`nolock` without one): a commit fixes its files,
+and the lock in the key says what else the graph depends on. A hit is read and checked
+like an evaluated graph; an entry that does not parse or check is removed and the
+revision evaluated again. Entries are written atomically (temporary file and rename),
+the 64 newest are kept, and one that cannot be written does not fail the command. The
+working tree is never cached (it has no commit).
 
 [diff.schema.json](diff.schema.json) is its JSON Schema (closed, like the graph's):
 
@@ -616,6 +634,7 @@ writing the graphs by hand (`ariadne diff REV1 REV2`) is not in the contract yet
                         "off": {"added": [], "removed": []}, "roles": {"added": [], "removed": []}}]},
   "roles": [{"set": "watch", "role": "server", "added": ["desktop"], "removed": ["laptop"]}],
   "legacy_debt": {"from": 14, "to": 9, "nodes": [{"node": "desktop-local", "from": 14, "to": 9}]},
+  "revs": {"before": {"rev": "main", "commit": "<sha>"}, "after": {"rev": null, "commit": null}},
   "changes": [{
     "target": "alice@desktop", "host": "desktop", "user": "alice",
     "on": [], "off": [{"node": "tui", "kind": "primitive", "via": ["studio", "base", "tui"],
@@ -631,7 +650,10 @@ writing the graphs by hand (`ariadne diff REV1 REV2`) is not in the contract yet
 ```
 
 - `schema` is the graph's number (the CLI's own documents carry it, §1.2). `empty`:
-  nothing below changes. `host`: the `--host` given, or null.
+  nothing below changes. `host`: the `--host` given, or null. `revs`: null with
+  `--graphs`; with revisions, `before` and `after`, each `{"rev", "commit"}` as given
+  and resolved (both null for the working tree). The text then starts with
+  `REV1 (commit) → REV2 (commit)` or `→ the working tree`.
 - `changes`: one entry per destination that exists in both documents and changes,
   sorted by host, the host before its users, users by name. `target` is `H` or `U@H`.
 - `on` / `off`: nodes in `active` (§1.2) after and not before / before and not after,

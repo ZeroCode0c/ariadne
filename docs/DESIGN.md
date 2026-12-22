@@ -598,8 +598,11 @@ comparing two graphs says what a change does to them, before it is applied.
 - **Symmetric by construction.** Swapping the two graphs swaps every pair and nothing
   else, which the tests check on random edits; an asymmetry would mean the diff is
   telling one side of the story.
-- Comparing two revisions without writing the graphs by hand evaluates each one in a
-  temporary worktree, with a cache per commit and lock (CONTRACT §5).
+- **Revisions, not files by hand.** `diff REV1 [REV2]` evaluates each revision in a
+  temporary worktree (the machinery `spec --base` already had) and keeps its graph in a
+  cache keyed by commit and `flake.lock`: a commit's graph never changes, so asking
+  twice costs one evaluation. The working tree is never cached; it is what is being
+  edited.
 
 ## 16. How far an edit reaches
 

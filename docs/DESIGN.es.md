@@ -612,8 +612,11 @@ comparar dos grafos dice qué les hace un cambio, antes de aplicarlo.
 - **Simétrico por construcción.** Intercambiar los dos grafos intercambia cada par y
   nada más, lo que las pruebas comprueban con cambios al azar; una asimetría querría
   decir que el diff cuenta solo un lado.
-- Comparar dos revisiones sin escribir los grafos a mano evalúa cada una en un
-  worktree temporal, con una caché por commit y lock (CONTRACT §5).
+- **Revisiones, no archivos a mano.** `diff REV1 [REV2]` evalúa cada revisión en un
+  worktree temporal (la maquinaria que ya tenía `spec --base`) y guarda su grafo en una
+  caché por commit y `flake.lock`: el grafo de un commit no cambia, así que preguntar
+  dos veces cuesta una evaluación. El árbol de trabajo nunca se guarda; es lo que se
+  está editando.
 
 ## 16. Hasta dónde llega una edición
 

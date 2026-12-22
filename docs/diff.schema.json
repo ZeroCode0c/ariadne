@@ -220,6 +220,30 @@
       "items": {
         "$ref": "#/$defs/change"
       }
+    },
+    "revs": {
+      "description": "What was compared when it was revisions of the flake (`diff REV1 [REV2]`); null with --graphs.",
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "before",
+            "after"
+          ],
+          "properties": {
+            "before": {
+              "$ref": "#/$defs/rev"
+            },
+            "after": {
+              "$ref": "#/$defs/rev"
+            }
+          }
+        }
+      ]
     }
   },
   "required": [
@@ -231,7 +255,8 @@
     "sets",
     "roles",
     "legacy_debt",
-    "changes"
+    "changes",
+    "revs"
   ],
   "additionalProperties": false,
   "$defs": {
@@ -528,6 +553,30 @@
         "message"
       ],
       "additionalProperties": false
+    },
+    "rev": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rev",
+        "commit"
+      ],
+      "properties": {
+        "rev": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "the revision as given; null for the working tree"
+        },
+        "commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "its full commit hash; null for the working tree"
+        }
+      }
     }
   }
 }

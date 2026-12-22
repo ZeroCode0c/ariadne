@@ -118,13 +118,23 @@ def _value(v) -> str:
     return json.dumps(v, ensure_ascii=False)
 
 
+def _nix_where(src: dict) -> str:
+    """Where a Nix value is written: `file:line`, or just the file."""
+    path, line = src.get("path") or "?", src.get("line")
+    return f"{path}:{line}" if line is not None else path
+
+
 def source_text(src: dict) -> str:
     kind = src.get("kind")
     if kind == "default":
         return t("graph.src.default")
     if kind == "file":
         return src.get("path", "?")
+    if kind == "nix":
+        return t("graph.src.nix", attr=src.get("attr", "?"), file=_nix_where(src))
     via = " → ".join(src.get("via") or [src.get("set", "?")])
+    if src.get("attr"):
+        return t("graph.src.set_nix", via=via, file=src.get("attached_in", "?"), attr=src["attr"], where=_nix_where(src))
     return t("graph.src.set", via=via, file=src.get("attached_in", "?"))
 
 
@@ -480,6 +490,12 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         current = tomllib.loads(old)
     except tomllib.TOMLDecodeError as e:
         raise AriadneError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
+    # What the Nix spec gives this same file (SPEC §2.6): the CLI writes TOML only, so it
+    # refuses to change, repeat or remove what Nix decides there.
+    nix = (doc.get("nix_spec") or {}).get(path)
+
+    def from_nix(what):
+        raise AriadneError("graph_from_nix", t("graph.from_nix", what=what, attr=nix["attr"], file=_nix_where(nix)))
 
     if op in ("attach", "detach", "off", "on"):
         name = value
@@ -489,6 +505,8 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         key = USE_KEY if op in ("attach", "detach") else OFF_KEY
         listed = list(current.get(key, []))
         adding = op in ("attach", "off")
+        if nix and name in nix.get(key, []) and (adding or name not in listed):
+            from_nix(f"{key} = [{name}]")
         if adding:
             if kind == "set" and name == names["set"]:
                 raise AriadneError("graph_self_include", t("graph.self_include", name=name))
@@ -506,6 +524,12 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         prim, slot, meta = _check_slot(doc, kind, ref)
         table, key = prim, slot
         mine = (current.get(prim) or {}).get(slot) if isinstance(current.get(prim), dict) else None
+        theirs = ((nix or {}).get("values") or {}).get(prim, {}).get(slot)
+        if theirs is not None:
+            union = meta.get("merge") == "union"
+            if (op == "set" and not union) or (op == "unset" and mine is None) \
+                    or (op == "add" and value in theirs) or (op == "remove" and value in theirs and value not in (mine or [])):
+                from_nix(f"{ref}" + (f" ({value})" if op in ("add", "remove") else ""))
         if op == "set":
             new_value, remove = value, False
         elif op == "unset":

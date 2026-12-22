@@ -4,7 +4,7 @@
 let
   inherit (builtins) attrNames attrValues concatMap elem filter;
   inherit (self) files M fileKinds fileOf setFile format catalog conformanceReport checkSets
-    nodesOf diagnose setData load toContract graph;
+    nodesOf diagnose setData load toContract graph specSets specFilesOf nixDoc nixSpec;
 in
 {
   # The graph (SPEC §1.2): what the CLI reads. Keys and codes in English; names,
@@ -26,11 +26,12 @@ in
       byName = lib.listToAttrs (map (p: lib.nameValuePair p.name p) prims);
       diagnosed = lib.genAttrs hosts (h: diagnose (load h));
       perHost = lib.mapAttrs (h: d:
-        let k = d.detail.kindOfNode; in {
+        let k = d.detail.kindOfNode; src = d.detail.sources; in {
           ok = d.errors == [ ];
           errors = map toContract.error d.errors;
           warnings = map toContract.warning d.warnings;
           file = fileOf { host = h; } "host";
+          spec_files = specFilesOf src.host;
           users = attrNames d.users;
           use = d.detail.use;
           off = d.detail.off;
@@ -42,6 +43,7 @@ in
           values = toContract.values d.detail.host;
           user_values = lib.mapAttrs (u: x: {
             inherit (x) files use off active deviations;
+            spec_files = lib.mapAttrs (_: specFilesOf) src.users.${u};
             off_by_file = x.offByFile;
             use_by_file = x.useByFile;
             own_sets = filter (n: k n == "set") x.ownReached;
@@ -52,7 +54,9 @@ in
           }) d.detail.users;
         }) diagnosed;
 
-      cs = checkSets { inherit byName setData; nodes = nodesOf catalog // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) setData; };
+      # The sets of both sources (TOML and Nix, nixspec.nix), merged.
+      allSets = specSets.sets;
+      cs = checkSets { inherit byName; setData = allSets; nodes = nodesOf catalog // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) allSets; };
       # Who uses each set, and what each of them cuts below it (DESIGN §6). Only the
       # attacher's own cuts count: the set's own `off` (or a nested set's) is not theirs.
       ownCutsUnder = s: files: cuts: lib.unique (map (c: c.node) (filter (c: elem s c.via && elem c.by files) cuts));
@@ -70,6 +74,9 @@ in
         # A node the set already cuts itself has nothing left to drop.
         if a == [ ] then [ ] else filter (n: lib.all (x: elem n x.cuts) a && !(elem n cs.checked.${s}.off))
           (lib.unique (concatMap (x: x.cuts) a));
+      specFileList = lib.attrValues (lib.mapAttrs (_: x: x.spec_files) perHost)
+        ++ concatMap (h: concatMap attrValues (map (x: x.spec_files) (attrValues perHost.${h}.user_values))) hosts
+        ++ map (s: specFilesOf specSets.origins.${s}) (attrNames specSets.origins);
       suggestions =
         concatMap (s: map (n: { code = "drop_member"; set = s; node = n; message = M "compiler.suggest_drop" { set = s; node = n; file = setFile s; }; }) (cutByAll s)) (attrNames cs.checked)
         ++ map (s: { code = "unused_set"; set = s; message = M "compiler.suggest_unused" { set = s; file = setFile s; }; })
@@ -78,6 +85,11 @@ in
       schema = 1;
       generator = "ariadne compiler";
       inherit namespace files suggestions;
+      # Where the spec comes from (SPEC §2.6): the sources in use, and what the Nix one
+      # gives each file (by its TOML path), so the CLI refuses to edit it in TOML.
+      sources = lib.optional (lib.any (x: x.toml != null) specFileList) "toml" ++ lib.optional (nixSpec != null) "nix";
+      nix_spec = lib.foldl' (a: o: a // nixDoc o) { } (lib.attrValues specSets.origins
+        ++ concatMap (h: let src = diagnosed.${h}.detail.sources; in [ src.host ] ++ concatMap attrValues (attrValues src.users)) hosts);
       conformance = conformanceReport.summary;
       frame_keys = lib.mapAttrs (_: fk: fk.frame) fileKinds;
       accepts = lib.mapAttrs (_: fk: fk.accepts) fileKinds;
@@ -98,7 +110,8 @@ in
       }) prims;
       sets = lib.mapAttrs (s: r: {
         path = setFile s;
-        description = setData.${s}.description or "";
+        description = allSets.${s}.description or "";
+        spec_files = specFilesOf specSets.origins.${s};
         inherit (r) use off values;
         used_by = usage.${s};
       }) cs.checked;

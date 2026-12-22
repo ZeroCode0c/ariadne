@@ -103,5 +103,8 @@
   "graph.batch_no_target": "it has no `target` (host:NAME, user:NAME, user:NAME@HOST or set:NAME).",
   "graph.batch_args": "{op} takes {n} string arguments: {names}.",
   "graph.batch_reverted": "Not kept: with these changes the configuration does not compile, so every file ({paths}) is back as it was.",
-  "graph.batch_written": "Written: {paths}. The configuration still compiles."
+  "graph.batch_written": "Written: {paths}. The configuration still compiles.",
+  "graph.src.nix": "{attr} in the Nix spec ({file})",
+  "graph.src.set_nix": "set {via} (attached in {file}), {attr} in the Nix spec ({where})",
+  "graph.from_nix": "{what} comes from the Nix spec ({attr}, {file}): edit it there; ariadne spec writes only TOML."
 }

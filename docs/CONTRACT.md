@@ -18,12 +18,14 @@ then it updates this file first and tells the others.
 | `nix/compiler/walk.nix` | reachability under cuts; set containment | `walk containsOf` |
 | `nix/compiler/resolve.nix` | layers and "the nearest decides" (`resolveSlot`), every check of one host (`diagnose`), `resolve` | `sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose resolve` |
 | `nix/compiler/load.nix` | reading TOML spec files from `root` | `setsDir setData load` |
+| `nix/compiler/nixspec.nix` | the Nix spec source (`spec`), its checks and its merge with the TOML side, layer sources | `nixSpec nixPath posIn specTree nixLabel checkNix mergeFile mergeSets mergeSources sourceNix nixLayers tomlExists specFilesOf nixDoc specSets` |
 | `nix/compiler/modules.nix` | mounting halves (`wrap`), read-only options, `nixosModule`, `homeModule` | `allowed wrap option optionsOf halvesIn onList hostName nixosModule homeModule` |
 | `nix/compiler/graph.nix` | the graph document | `toContract graph` |
 | `nix/compiler/tests/` | the Nix suite (`tools/test-compiler.sh`, `checks.compiler`) | — |
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
 | `ariadne/core.py`, `cli.py`, `i18n.py` | errors, process, paths, flake root; argument parsing; catalogs | — |
+| `nix/compiler/tests/nix-only/` | the fixture repo written only in Nix (`spec.nix`) | — |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per new area (the compiler reads all of them) | — |
 | `ariadne/i18n/<lang>/graph.json`, `core.json` | CLI messages | — |
 
@@ -51,7 +53,24 @@ schema 2 with a JSON Schema.
 
 None of these exist yet.
 
-### T2: Nix as a spec source
+### T2: Nix as a spec source (implemented, SPEC §2.6)
+
+What T2 touched outside its own files, beyond the table in §2 (others merging over it
+should expect these lines):
+
+- `resolve.nix`: `diagnose` takes `spec ? null` (`@given`) and its first `let` lines
+  call `mergeSources given` and shadow `hostData`, `users`, `loadErrors` and `setData`
+  with the merged ones; `fromSets` takes the set origins as its second argument;
+  `fromFile` takes an origin instead of a path; `detail` gains `sources`.
+- `graph.nix`: sets come from `specSets` (both sides); new fields `sources`,
+  `nix_spec`, `spec_files` (hosts, users, sets).
+- `graph.py`: `source_text` and the `graph_from_nix` check in `plan_edit`;
+  `i18n/<lang>/graph.json`: `graph.src.nix`, `graph.src.set_nix`, `graph.from_nix`.
+
+Differences from the proposal below: the graph also gains `nix_spec` (what Nix gives
+each file, by TOML path, which the CLI needs to refuse edits) and `spec_files` for
+users and sets; a set value written in Nix keeps `kind: "set"` and gains `attr` and
+`line`; Nix layers carry `line`; the `spec` file may return a function `{ lib }:`.
 
 - Compiler argument `spec ? null`: an attrset (or a path to a `.nix` file that returns
   one) with the same tree as the TOML files:

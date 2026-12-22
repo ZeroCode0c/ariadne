@@ -6,7 +6,7 @@ let
   inherit (self) files M fileOf setFile fileKindOf err warn format names arrow isNameList
     isUnion nameList catalog leaks validateCatalog conformanceReport checkFile checkSets
     nodesOf walk sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose
-    resolve setData;
+    resolve setData mergeSources nixLayers;
 in
 {
   sourceDefault = { kind = "default"; };
@@ -14,14 +14,21 @@ in
   sourceSet = s: r: { kind = "set"; set = s; via = r.via; attached_in = r.file; path = setFile s; };
 
   # What the reached sets give a slot (level 1), each with the set it came from.
-  fromSets = cs: reached: np: h:
+  # `origins` (from `mergeSources`) splits a value by side, TOML or Nix (nixspec.nix).
+  fromSets = cs: origins: reached: np: h:
     concatMap (s:
-      let vals = cs.checked.${s}.values.${np} or { }; in
-      lib.optional (vals ? ${h}) { level = 1; value = vals.${h}; set = s; source = sourceSet s reached.${s}; }
+      nixLayers {
+        o = origins.${s}; vals = cs.checked.${s}.values.${np} or { }; inherit np h; tomlFirst = true;
+        tomlSource = sourceSet s reached.${s};
+        mk = value: source: { level = 1; inherit value; set = s; source = sourceSet s reached.${s} // source // { kind = "set"; }; };
+      }
     ) (filter (n: cs.checked ? ${n}) (attrNames reached));
-  fromFile = level: rev: path: np: h:
-    let vals = rev.values.${np} or { }; in
-    lib.optional (vals ? ${h}) { inherit level; value = vals.${h}; source = sourceFile path; };
+  fromFile = level: rev: o: np: h:
+    nixLayers {
+      inherit o np h; vals = rev.values.${np} or { }; tomlFirst = false;
+      tomlSource = sourceFile o.file;
+      mk = value: source: { inherit level value source; };
+    };
 
   # Joins a slot's layers. Union: all add up. Single: the nearest decides; among sets, a
   # set beats the sets it contains; two that do not contain each other and disagree,
@@ -65,13 +72,18 @@ in
   #   users      { <u> = { data = user.toml; dataOnHost = on/<host>.toml; }; }
   #   sets       { <s> = contents of sets/<s>.toml; }
   #   loadErrors errors from loading (missing files)
-  diagnose = { catalog, host, hostData, users, sets ? { }, loadErrors ? [ ] }:
+  #   spec       the Nix spec (the compiler's `spec`, normalized), merged as the same level
+  diagnose = { catalog, host, hostData, users, sets ? { }, loadErrors ? [ ], spec ? null }@given:
     let
+      merged = mergeSources given;
+      hostData = merged.hostData;
+      users = merged.users;
+      loadErrors = (given.loadErrors or [ ]) ++ merged.errors;
       prims = filter (p: p ? name) catalog;
       byName = lib.listToAttrs (map (p: lib.nameValuePair p.name p) prims);
       baseNodes = nodesOf catalog;
       cs = checkSets { inherit byName setData; nodes = baseNodes // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) setData; };
-      setData = sets;
+      setData = merged.sets;
       nodes = cs.nodes;
       hostFile = fileOf { inherit host; } "host";
       onlyUser = if length (attrNames users) == 1 then head (attrNames users) else "<user>";
@@ -109,7 +121,7 @@ in
         lib.mapAttrs (h: s: resolveSlot {
           inherit cs np h s;
           ownFile = hostFile;
-          layersIn = fromSets cs hostReached np h ++ fromFile 2 revHost hostFile np h;
+          layersIn = fromSets cs merged.origins.sets hostReached np h ++ fromFile 2 revHost merged.origins.host np h;
         }) (lib.filterAttrs (_: s: s.scope == "host") p.slots)
       ) byName;
       hostValues = lib.mapAttrs (_: lib.mapAttrs (_: r: r.value)) hostDetail;
@@ -182,7 +194,8 @@ in
             lib.mapAttrs (h: s: resolveSlot {
               inherit cs np h s;
               ownFile = where (fileKindOf s.scope);
-              layersIn = fromSets cs reached np h ++ fromFile 2 revU fileU np h ++ fromFile 3 revUH fileUH np h;
+              layersIn = fromSets cs merged.origins.sets reached np h ++ fromFile 2 revU merged.origins.users.${u}.user np h
+                ++ fromFile 3 revUH merged.origins.users.${u}."user@host" np h;
             }) (lib.filterAttrs (_: s: s.scope != "host") p.slots)
           ) byName;
         in {
@@ -231,6 +244,7 @@ in
         users = perUser;
         sets = cs.checked;
         inherit kindOfNode;
+        sources = merged.origins;
       };
     };
 

@@ -33,7 +33,7 @@ nearest directory from the current one up that has a `flake.nix` (none:
 else's: a tool that wraps it (nixctl) passes `--flake`.
 
 **Errors.** With `--json`, an expected failure is the document
-`{"schema":1,"error":{"code","message"}}` on stdout; without it, one line
+`{"schema":2,"error":{"code","message"}}` on stdout; without it, one line
 `ariadne: <message>` on stderr. Either way the exit code is 2. `code` is always
 English; messages follow `--lang CODE`, else `$ARIADNE_LANG`, else the system's
 `LC_ALL`/`LC_MESSAGES`/`LANG`, else English.
@@ -56,11 +56,30 @@ kept, the one from before if it was undone. A failed evaluation leaves it as it
 was, and a cache that cannot be written does not fail the command. A viewer
 (Atlas-Config) watches that file to see edits made from anywhere.
 
-### 1.2 Graph document (schema 1)
+### 1.2 Graph document (schema 2)
+
+[graph.schema.json](graph.schema.json) is its JSON Schema (2020-12): every field below,
+closed (`additionalProperties: false`), so the tests catch a field the compiler adds
+without writing it there. Within one schema number the document only **gains** fields
+(and the JSON Schema with them); renaming, removing or changing the meaning of a field
+is a new number. Readers ignore keys they do not know. The CLI reads only its own number
+and says so otherwise (`graph_invalid`), and its own `--json` documents carry the same
+number.
+
+**From 1 to 2** (wave 1). New fields: `sources`, `nix_spec`, `roles` (top level);
+per host `spec_files` and `roles`; per user `spec_files`; per set `spec_files`, `from`
+and `roles`; catalog entries of the new kind `legacy` with their `legacy` field;
+`conformance` gains `in_legacy`, `legacy`, `legacy_debt` (and `in_primitives` no longer
+counts legacy files); `frame_keys` gains `take` (host), `roles` and `from` (set). New
+values: kind `legacy`; tree node kind `role`; layer source kinds `nix` and `role`, and
+`role`/`attr`/`line` on `set` sources; error codes `legacy_shape`, `legacy_host`,
+`source_conflict`, `role_missing`, `role_ambiguous`, `role_chain`. A deviation's `file`
+may be null (a value from an inline Nix spec). Nothing was removed or renamed: the
+number changed because readers of 1 cannot know the new kinds and sources.
 
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "generator": "ariadne compiler",
   "namespace": "ariadne",
   "files": {"host": "hosts/{host}/host.toml", "user": "users/{user}/user.toml",
@@ -177,11 +196,11 @@ user brings through their own `use`, even when the host brings them too.
 | Command | Text | `--json` |
 |---|---|---|
 | `graph` | one line per machine (ok or N errors, users, sets, active primitives) and where each set is used; exit 1 if a machine has errors | the whole document |
-| `graph HOST` | users, sets (with `via`), each active primitive with its values and their winning source (or, for `union`, how many layers add to it), off primitives, errors and warnings | `{"schema":1,"host",…the host object}` |
-| `graph HOST PRIMITIVE` | every slot with scope, type, merge, description and values | `{"schema":1,"host","primitive":catalog entry,"active","values","user_values"}` |
-| `graph --sets` | each set: description, includes, values, where it is used | `{"schema":1,"sets","used_by":{set:[{"host","user","via","attached_in"}]}}` |
-| `check` | per machine: ok / errors / warnings; exit 1 if any error | `{"schema":1,"ok","hosts":{H:{"ok","errors","warnings"}}}` |
-| `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓ | `{"schema":1,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
+| `graph HOST` | users, sets (with `via`), each active primitive with its values and their winning source (or, for `union`, how many layers add to it), off primitives, errors and warnings | `{"schema":2,"host",…the host object}` |
+| `graph HOST PRIMITIVE` | every slot with scope, type, merge, description and values | `{"schema":2,"host","primitive":catalog entry,"active","values","user_values"}` |
+| `graph --sets` | each set: description, includes, values, where it is used | `{"schema":2,"sets","used_by":{set:[{"host","user","via","attached_in"}]}}` |
+| `check` | per machine: ok / errors / warnings; exit 1 if any error | `{"schema":2,"ok","hosts":{H:{"ok","errors","warnings"}}}` |
+| `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓ | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
 
 A user-scope slot needs `--user` unless the machine hosts exactly one user.
 
@@ -212,7 +231,7 @@ hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
 nothing is `graph_noop`.
 
 Without `--yes` nothing is written: the unified diff is printed (`--json`:
-`{"schema":1,"op","file","created","diff","written":false,…}`). With `--yes`,
+`{"schema":2,"op","file","created","diff","written":false,…}`). With `--yes`,
 under `Lock("graph")` (`$XDG_STATE_HOME/ariadne/graph.lock`): the file is written atomically (a new file, and its
 directories, are created and registered with `git add --intent-to-add`, since a
 flake only sees files Git knows), the graph is evaluated again, and if that
@@ -233,7 +252,7 @@ files as the edits before it left them (several may touch the same file), with
 the same checks as the single op. **Any edit that fails, including one that is a
 noop given the earlier ones** (say, the same `add` twice), fails the whole batch:
 nothing is written and the command exits 2 with
-`{"schema":1,"op":"batch","error":{"code","message","index"}}`, `index` being
+`{"schema":2,"op":"batch","error":{"code","message","index"}}`, `index` being
 the edit's place in the array (0-based; `null` when stdin is not a JSON array,
 code `graph_batch_invalid`, which also covers a bad op, target or argument list).
 A noop is refused rather than skipped because it means the caller's picture of
@@ -245,7 +264,7 @@ created and registered as above), evaluate **once**, and if that fails or any
 machine has an error it did not have before, every file is put back byte for
 byte, new files are unregistered and removed with the directories made for them,
 and the command exits 1. Output:
-`{"schema":1,"op":"batch","count":N,"files":[{"file","created","diff"}],
+`{"schema":2,"op":"batch","count":N,"files":[{"file","created","diff"}],
 "written","reverted","failure","new_errors","fixed_errors","new_warnings"}`, one
 entry and one unified diff per file in the order the batch first touches them,
 covering all of its changes; a file whose edits cancel out is not listed (and not
@@ -435,7 +454,12 @@ subset of layers, and a cut at every node of a nested tree (against an
 independent reachability oracle); the suite runs in each language. A fixture
 repo (`nix/compiler/tests/repo`) covers files on disk → graph and modules, and
 its graph is the CLI's fixture (`tools/make-graph-fixture.sh` →
-`tests/fixtures/graph.json`). The Nix source (§2.6) is tested by property: one spec sent whole
+`tests/fixtures/graph.json`); with `repo-roles` (TOML and Nix) and the legacy case it is
+listed in `nix/compiler/tests/graphs.nix`, whose `fixtures` the script writes
+(`tests/fixtures/graphs/`) and the suite checks are up to date. `tests/test_graph_schema.py`
+validates them, and every graph of `graphs.nix` when `nix` is at hand, against
+`docs/graph.schema.json` with a validator of its own (`tests/minischema.py`, the subset
+the schema uses: no dependency). The Nix source (§2.6) is tested by property: one spec sent whole
 to TOML, whole to Nix, to both, or split piece by piece (frame keys, slots, list items)
 gives the same values, nodes, errors and deviations; conflicts are checked per kind of
 file both ways round; `nix/compiler/tests/nix-only` is the fixture repo written only in

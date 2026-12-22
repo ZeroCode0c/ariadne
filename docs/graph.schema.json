@@ -1,0 +1,1306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ZeroCode0c/ariadne/blob/main/docs/graph.schema.json",
+  "title": "Ariadne configuration graph, schema 2",
+  "description": "The document `<flake>#<namespace>.graph` evaluates to and `ariadne graph --json` reads (docs/SPEC.md §1.2). Closed on purpose: a field the compiler adds must be added here (tests validate the fixtures against this file). Readers should still ignore keys they do not know.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 2
+    },
+    "generator": {
+      "const": "ariadne compiler"
+    },
+    "namespace": {
+      "type": "string"
+    },
+    "files": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "user": {
+          "type": "string"
+        },
+        "user@host": {
+          "type": "string"
+        },
+        "set": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host",
+        "user",
+        "user@host",
+        "set"
+      ],
+      "additionalProperties": false
+    },
+    "frame_keys": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "$ref": "#/$defs/names"
+        },
+        "user": {
+          "$ref": "#/$defs/names"
+        },
+        "user@host": {
+          "$ref": "#/$defs/names"
+        },
+        "set": {
+          "$ref": "#/$defs/names"
+        }
+      },
+      "required": [
+        "host",
+        "user",
+        "user@host",
+        "set"
+      ],
+      "additionalProperties": false
+    },
+    "accepts": {
+      "type": "object",
+      "properties": {
+        "host": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "host",
+              "user",
+              "user@host"
+            ]
+          }
+        },
+        "user": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "host",
+              "user",
+              "user@host"
+            ]
+          }
+        },
+        "user@host": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "host",
+              "user",
+              "user@host"
+            ]
+          }
+        },
+        "set": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "host",
+              "user",
+              "user@host"
+            ]
+          }
+        }
+      },
+      "required": [
+        "host",
+        "user",
+        "user@host",
+        "set"
+      ],
+      "additionalProperties": false
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "toml",
+          "nix"
+        ]
+      }
+    },
+    "nix_spec": {
+      "description": "By the TOML path of each file: what the Nix spec gives it.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/nixSpecEntry"
+      }
+    },
+    "catalog": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/primitive"
+      }
+    },
+    "sets": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/set"
+      }
+    },
+    "roles": {
+      "description": "set → role → the hosts that hold it, over every host.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/names"
+        }
+      }
+    },
+    "hosts": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/host"
+      }
+    },
+    "suggestions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/suggestion"
+      }
+    },
+    "conformance": {
+      "$ref": "#/$defs/conformance"
+    }
+  },
+  "required": [
+    "schema",
+    "generator",
+    "namespace",
+    "files",
+    "frame_keys",
+    "accepts",
+    "sources",
+    "nix_spec",
+    "catalog",
+    "sets",
+    "roles",
+    "hosts",
+    "suggestions",
+    "conformance"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "error": {
+      "description": "A compiler error (SPEC §1.2). A host with errors does not build.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "scope",
+            "unknown",
+            "shape",
+            "type",
+            "missing",
+            "catalog",
+            "visibility",
+            "hosting",
+            "requirement",
+            "conflict",
+            "cycle",
+            "dependency",
+            "conformance",
+            "legacy_shape",
+            "legacy_host",
+            "source_conflict",
+            "role_missing",
+            "role_ambiguous",
+            "role_chain"
+          ]
+        },
+        "file": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "file",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "warning": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "specFiles": {
+      "description": "Per source: the TOML file that exists (else null) and the Nix attribute that defines it (else null).",
+      "type": "object",
+      "properties": {
+        "toml": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "nix": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "toml",
+        "nix"
+      ],
+      "additionalProperties": false
+    },
+    "source.default": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "default"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "source.file": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "file"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "source.nix": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "nix"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "attr": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "line",
+        "attr"
+      ],
+      "additionalProperties": false
+    },
+    "source.set": {
+      "description": "A set's value; `role` when it is in a role's part; `attr` and `line` when it is written only in Nix (then `path` is the .nix file).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "set"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set": {
+          "type": "string"
+        },
+        "via": {
+          "$ref": "#/$defs/names"
+        },
+        "attached_in": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "attr": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "set",
+        "via",
+        "attached_in"
+      ],
+      "additionalProperties": false
+    },
+    "source.role": {
+      "description": "A value read from the holders of a role (SPEC §2.7).",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "const": "role"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "set": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "hosts": {
+          "$ref": "#/$defs/names"
+        },
+        "slot": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "via": {
+          "$ref": "#/$defs/names"
+        },
+        "attached_in": {
+          "type": "string"
+        },
+        "attr": {
+          "type": "string"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "path",
+        "set",
+        "role",
+        "hosts",
+        "slot",
+        "via",
+        "attached_in"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/source.default"
+        },
+        {
+          "$ref": "#/$defs/source.file"
+        },
+        {
+          "$ref": "#/$defs/source.nix"
+        },
+        {
+          "$ref": "#/$defs/source.set"
+        },
+        {
+          "$ref": "#/$defs/source.role"
+        }
+      ]
+    },
+    "layer": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "enum": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "value": {},
+        "wins": {
+          "type": "boolean"
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        }
+      },
+      "required": [
+        "level",
+        "value",
+        "wins",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "slotValue": {
+      "type": "object",
+      "properties": {
+        "value": {},
+        "defined": {
+          "type": "boolean"
+        },
+        "layers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/layer"
+          }
+        }
+      },
+      "required": [
+        "value",
+        "defined",
+        "layers"
+      ],
+      "additionalProperties": false
+    },
+    "values": {
+      "description": "primitive → slot → resolved value.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/$defs/slotValue"
+        }
+      }
+    },
+    "rawValues": {
+      "description": "primitive → slot → value, as written.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {}
+      }
+    },
+    "node": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "set",
+            "role",
+            "primitive",
+            "fragment",
+            "effect"
+          ]
+        },
+        "via": {
+          "$ref": "#/$defs/names"
+        },
+        "file": {
+          "type": "string"
+        },
+        "on": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "via",
+        "file",
+        "on"
+      ],
+      "additionalProperties": false
+    },
+    "cut": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "via": {
+          "$ref": "#/$defs/names"
+        },
+        "file": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "via",
+        "file",
+        "by"
+      ],
+      "additionalProperties": false
+    },
+    "setUse": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "via": {
+          "$ref": "#/$defs/names"
+        },
+        "attached_in": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "via",
+        "attached_in"
+      ],
+      "additionalProperties": false
+    },
+    "deviation": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string"
+        },
+        "value": {},
+        "set": {
+          "type": "string"
+        },
+        "set_value": {},
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "ref",
+        "value",
+        "set",
+        "set_value",
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "roleRef": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "set",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "from": {
+      "description": "primitive → slot → the role it reads (and the holder's slot, or null for its name).",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "type": "string"
+            },
+            "slot": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "role",
+            "slot"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "slotDecl": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "enum": [
+            "host",
+            "user",
+            "user@host"
+          ]
+        },
+        "merge": {
+          "enum": [
+            "single",
+            "union"
+          ]
+        },
+        "type": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "default": {}
+      },
+      "required": [
+        "scope",
+        "merge",
+        "type",
+        "required",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "owned": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "fragment",
+            "effect"
+          ]
+        },
+        "level": {
+          "enum": [
+            "host",
+            "user"
+          ]
+        },
+        "into": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "halves": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "system",
+              "user"
+            ]
+          }
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "level",
+        "into",
+        "description",
+        "halves"
+      ],
+      "additionalProperties": false
+    },
+    "legacy": {
+      "description": "Only on entries of kind legacy (SPEC §2.2).",
+      "type": "object",
+      "properties": {
+        "files": {
+          "$ref": "#/$defs/names"
+        },
+        "debt": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "hosts": {
+          "$ref": "#/$defs/names"
+        }
+      },
+      "required": [
+        "files",
+        "debt",
+        "hosts"
+      ],
+      "additionalProperties": false
+    },
+    "primitive": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "fact",
+            "policy",
+            "package",
+            "program",
+            "service",
+            "setting",
+            "legacy"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "needs": {
+          "$ref": "#/$defs/names"
+        },
+        "level": {
+          "enum": [
+            "host",
+            "user"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "halves": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "system",
+              "user"
+            ]
+          }
+        },
+        "owns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/owned"
+          }
+        },
+        "slots": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/slotDecl"
+          }
+        },
+        "legacy": {
+          "$ref": "#/$defs/legacy"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "path",
+        "needs",
+        "level",
+        "description",
+        "halves",
+        "owns",
+        "slots"
+      ],
+      "additionalProperties": false
+    },
+    "rolePart": {
+      "type": "object",
+      "properties": {
+        "many": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string"
+        },
+        "use": {
+          "$ref": "#/$defs/names"
+        },
+        "values": {
+          "$ref": "#/$defs/rawValues"
+        },
+        "from": {
+          "$ref": "#/$defs/from"
+        }
+      },
+      "required": [
+        "many",
+        "description",
+        "use",
+        "values",
+        "from"
+      ],
+      "additionalProperties": false
+    },
+    "set": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "spec_files": {
+          "$ref": "#/$defs/specFiles"
+        },
+        "use": {
+          "$ref": "#/$defs/names"
+        },
+        "off": {
+          "$ref": "#/$defs/names"
+        },
+        "values": {
+          "$ref": "#/$defs/rawValues"
+        },
+        "used_by": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "host": {
+                "type": "string"
+              },
+              "user": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cuts": {
+                "$ref": "#/$defs/names"
+              }
+            },
+            "required": [
+              "host",
+              "user",
+              "cuts"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "from": {
+          "$ref": "#/$defs/from"
+        },
+        "roles": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/rolePart"
+          }
+        }
+      },
+      "required": [
+        "path",
+        "description",
+        "spec_files",
+        "use",
+        "off",
+        "values",
+        "used_by",
+        "from",
+        "roles"
+      ],
+      "additionalProperties": false
+    },
+    "userValues": {
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "object",
+          "properties": {
+            "user": {
+              "type": "string"
+            },
+            "user@host": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "user",
+            "user@host"
+          ],
+          "additionalProperties": false
+        },
+        "spec_files": {
+          "type": "object",
+          "properties": {
+            "user": {
+              "$ref": "#/$defs/specFiles"
+            },
+            "user@host": {
+              "$ref": "#/$defs/specFiles"
+            }
+          },
+          "required": [
+            "user",
+            "user@host"
+          ],
+          "additionalProperties": false
+        },
+        "use": {
+          "$ref": "#/$defs/names"
+        },
+        "off": {
+          "$ref": "#/$defs/names"
+        },
+        "off_by_file": {
+          "type": "object",
+          "properties": {
+            "user": {
+              "$ref": "#/$defs/names"
+            },
+            "user@host": {
+              "$ref": "#/$defs/names"
+            }
+          },
+          "required": [
+            "user",
+            "user@host"
+          ],
+          "additionalProperties": false
+        },
+        "use_by_file": {
+          "type": "object",
+          "properties": {
+            "user": {
+              "$ref": "#/$defs/names"
+            },
+            "user@host": {
+              "$ref": "#/$defs/names"
+            }
+          },
+          "required": [
+            "user",
+            "user@host"
+          ],
+          "additionalProperties": false
+        },
+        "own_sets": {
+          "$ref": "#/$defs/names"
+        },
+        "active": {
+          "$ref": "#/$defs/names"
+        },
+        "tree": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "cuts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cut"
+          }
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deviation"
+          }
+        },
+        "sets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setUse"
+          }
+        },
+        "values": {
+          "$ref": "#/$defs/values"
+        }
+      },
+      "required": [
+        "files",
+        "spec_files",
+        "use",
+        "off",
+        "off_by_file",
+        "use_by_file",
+        "own_sets",
+        "active",
+        "tree",
+        "cuts",
+        "deviations",
+        "sets",
+        "values"
+      ],
+      "additionalProperties": false
+    },
+    "host": {
+      "type": "object",
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "file": {
+          "type": "string"
+        },
+        "spec_files": {
+          "$ref": "#/$defs/specFiles"
+        },
+        "errors": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/error"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/warning"
+          }
+        },
+        "users": {
+          "$ref": "#/$defs/names"
+        },
+        "use": {
+          "$ref": "#/$defs/names"
+        },
+        "off": {
+          "$ref": "#/$defs/names"
+        },
+        "active": {
+          "$ref": "#/$defs/names"
+        },
+        "tree": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "cuts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/cut"
+          }
+        },
+        "deviations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deviation"
+          }
+        },
+        "sets": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setUse"
+          }
+        },
+        "values": {
+          "$ref": "#/$defs/values"
+        },
+        "roles": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/roleRef"
+          }
+        },
+        "user_values": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/userValues"
+          }
+        }
+      },
+      "required": [
+        "ok",
+        "file",
+        "spec_files",
+        "errors",
+        "warnings",
+        "users",
+        "use",
+        "off",
+        "active",
+        "tree",
+        "cuts",
+        "deviations",
+        "sets",
+        "values",
+        "roles",
+        "user_values"
+      ],
+      "additionalProperties": false
+    },
+    "suggestion": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "drop_member"
+            },
+            "set": {
+              "type": "string"
+            },
+            "node": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "set",
+            "node",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "unused_set"
+            },
+            "set": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "set",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "conformance": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "files": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in_primitives": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "in_legacy": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "pending": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "debt": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "by_kind": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "legacy": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "legacy_debt": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "required": [
+            "files",
+            "in_primitives",
+            "in_legacy",
+            "pending",
+            "debt",
+            "by_kind",
+            "legacy",
+            "legacy_debt"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "nixSpecEntry": {
+      "type": "object",
+      "properties": {
+        "attr": {
+          "type": "string"
+        },
+        "path": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "use": {
+          "$ref": "#/$defs/names"
+        },
+        "off": {
+          "$ref": "#/$defs/names"
+        },
+        "values": {
+          "$ref": "#/$defs/rawValues"
+        },
+        "users": {
+          "$ref": "#/$defs/names"
+        }
+      },
+      "required": [
+        "attr",
+        "path",
+        "line",
+        "use",
+        "off",
+        "values"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

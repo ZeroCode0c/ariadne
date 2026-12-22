@@ -89,7 +89,8 @@ in
         ++ map (s: { code = "unused_set"; set = s; message = M "compiler.suggest_unused" { set = s; file = setFile s; }; })
           (filter (s: usage.${s} == [ ] && !(lib.any (o: elem s cs.checked.${o}.use) (attrNames cs.checked))) (attrNames cs.checked));
     in {
-      schema = 1;
+      # 2: wave 1 (legacy nodes, the Nix spec, roles). docs/graph.schema.json describes it.
+      schema = 2;
       generator = "ariadne compiler";
       inherit namespace files suggestions;
       # Where the spec comes from (SPEC §2.6): the sources in use, and what the Nix one

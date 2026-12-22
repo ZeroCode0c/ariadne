@@ -1,6 +1,6 @@
 """ariadne command line: graph | check | explain | spec (docs/SPEC.md §1).
 
-Errors are a document on stdout with --json ({"schema": 1, "error": {code, message}})
+Errors are a document on stdout with --json ({"schema": 2, "error": {code, message}})
 and a line on stderr without it; either way the exit code is 2.
 """
 
@@ -10,7 +10,7 @@ import argparse
 import sys
 
 from . import __version__, graph, i18n
-from .core import AriadneError, emit, t
+from .core import SCHEMA, AriadneError, emit, t
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,7 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except AriadneError as e:
         if getattr(args, "json", False):
-            emit({"schema": 1, "error": {"code": e.code, "message": e.message}})
+            emit({"schema": SCHEMA, "error": {"code": e.code, "message": e.message}})
         else:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2

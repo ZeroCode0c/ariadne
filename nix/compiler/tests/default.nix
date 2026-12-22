@@ -809,9 +809,18 @@ let
           on = (c.diagnose (c.load "laptop")).on;
         in codesOf c "laptop" == [ ] && lib.elem "beacon" on && !(lib.elem "desktop-local" on) && codesOf moved "desktop" == [ ] && lib.elem "desktop-local" (moved.diagnose (moved.load "desktop")).on; }
   ];
-  repoTests = nixRepoTests ++ wave1Tests ++ [
+  # The graphs written to tests/fixtures (graphs.nix): stale fixtures fail here, so the
+  # CLI tests and the JSON Schema check (tests/test_graph_schema.py) see real output.
+  fixtureGraphs = (import ./graphs.nix { inherit lib; }).fixtures;
+  fixtureFile = n: if n == "repo" then ../../../tests/fixtures/graph.json else ../../../tests/fixtures/graphs + "/${n}.json";
+  fixtureTests = map (n: {
+    name = "graph fixture ${n} is up to date (tools/make-graph-fixture.sh)";
+    ok = builtins.pathExists (fixtureFile n)
+      && builtins.fromJSON (builtins.readFile (fixtureFile n)) == builtins.fromJSON (builtins.toJSON fixtureGraphs.${n});
+  }) (builtins.attrNames fixtureGraphs);
+  repoTests = nixRepoTests ++ wave1Tests ++ fixtureTests ++ [
     { name = "graph is JSON"; ok = (builtins.tryEval (builtins.toJSON graph)).success; }
-    { name = "graph: schema, catalog, files"; ok = graph.schema == 1 && map (p: p.name) graph.catalog == [ "engine" "tui" ] && graph.files.host == "hosts/{host}/host.toml"; }
+    { name = "graph: schema, catalog, files"; ok = graph.schema == 2 && map (p: p.name) graph.catalog == [ "engine" "tui" ] && graph.files.host == "hosts/{host}/host.toml"; }
     { name = "graph: desktop compiles, with its sets"; ok = graph.hosts.desktop.ok && lib.sort (x: y: x < y) (map (s: s.name) graph.hosts.desktop.sets) == [ "base" "studio" ]; }
     { name = "graph: desktop's deep cut is on its edge"; ok = graph.hosts.desktop.cuts == [ { node = "tui/aliases"; via = [ "studio" "base" "tui" "tui/aliases" ]; file = "hosts/desktop/host.toml"; by = "hosts/desktop/host.toml"; } ]; }
     { name = "graph: desktop's user has the TUI but not its aliases";

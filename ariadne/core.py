@@ -13,13 +13,16 @@ from pathlib import Path
 
 from .i18n import t  # re-exported: from .core import t
 
-__all__ = ["AriadneError", "Config", "Lock", "Paths", "Result", "emit", "load_config", "paths", "run", "t"]
+__all__ = ["SCHEMA", "AriadneError", "Config", "Lock", "Paths", "Result", "emit", "load_config", "paths", "run", "t"]
 
 FLAKE_ENV = "ARIADNE_FLAKE"
+# The graph schema the CLI reads, and the one its own JSON documents carry (SPEC §1.2,
+# docs/graph.schema.json). 2: wave 1 (legacy, the Nix spec, roles).
+SCHEMA = 2
 
 
 class AriadneError(Exception):
-    """An expected failure: the CLI reports it as {"schema": 1, "error": {code, message}}."""
+    """An expected failure: the CLI reports it as {"schema": SCHEMA, "error": {code, message}}."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)

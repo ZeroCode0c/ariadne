@@ -1,7 +1,7 @@
 """Configuration graph (docs/SPEC.md §1): what each machine is made of, why, and edits.
 
 The flake publishes the graph as `ariadne.graph` (or, from before Ariadne had its own
-name, `nixctl.graph`), schema 1: a catalog of primitives with their slots, the sets
+name, `nixctl.graph`), schema 2 (docs/graph.schema.json): a catalog of primitives with their slots, the sets
 (named groups of values), and per host every slot's value with the layers that produced
 it. Ariadne reads it, shows it at any depth, explains a value, and edits the spec files
 (TOML) behind it, keeping an edit only if the flake still compiles afterwards. Nothing
@@ -18,7 +18,7 @@ import tomllib
 from pathlib import Path
 
 from . import tomledit
-from .core import AriadneError, Lock, emit, load_config, paths, run, t
+from .core import SCHEMA, AriadneError, Lock, emit, load_config, paths, run, t
 
 # The flake output with the graph, in order: Ariadne's own, then the one nixctl named.
 ATTRS = ("ariadne.graph", "nixctl.graph")
@@ -87,7 +87,7 @@ def validate(doc) -> None:
         if not ok:
             raise AriadneError("graph_invalid", t("graph.invalid", what=what))
     need(isinstance(doc, dict), "document")
-    need(doc.get("schema") == 1, "schema")
+    need(doc.get("schema") == SCHEMA, f"schema {doc.get('schema')!r}, this ariadne reads {SCHEMA}")
     for key, kind in (("catalog", list), ("sets", dict), ("hosts", dict), ("files", dict), ("accepts", dict), ("frame_keys", dict)):
         need(isinstance(doc.get(key), kind), key)
     for k in KINDS:
@@ -360,7 +360,7 @@ def _graph_cmd(args) -> int:
     doc = evaluate(load_config(args.flake))
     if args.sets:
         if args.json:
-            emit({"schema": 1, "sets": doc["sets"], "used_by": used_by(doc), "suggestions": doc.get("suggestions", [])})
+            emit({"schema": SCHEMA, "sets": doc["sets"], "used_by": used_by(doc), "suggestions": doc.get("suggestions", [])})
         else:
             print(_sets_view(doc))
         return 0
@@ -375,7 +375,7 @@ def _graph_cmd(args) -> int:
     h = doc["hosts"][args.host]
     if args.primitive is None:
         if args.json:
-            emit({"schema": 1, "host": args.host, **h})
+            emit({"schema": SCHEMA, "host": args.host, **h})
         else:
             print(_host_view(doc, args.host))
     else:
@@ -384,7 +384,7 @@ def _graph_cmd(args) -> int:
             if args.primitive not in cat:
                 raise AriadneError("graph_unknown_primitive", t("graph.unknown_primitive", name=args.primitive,
                                                                 names=", ".join(sorted(cat))))
-            emit({"schema": 1, "host": args.host, "primitive": cat[args.primitive],
+            emit({"schema": SCHEMA, "host": args.host, "primitive": cat[args.primitive],
                   "active": args.primitive in h["active"],
                   "values": h["values"].get(args.primitive, {}),
                   "user_values": {u: v["values"].get(args.primitive, {}) for u, v in h["user_values"].items()}})
@@ -397,7 +397,7 @@ def _check_cmd(args) -> int:
     doc = evaluate(load_config(args.flake))
     ok = all(h["ok"] for h in doc["hosts"].values())
     if args.json:
-        emit({"schema": 1, "ok": ok, "hosts": {n: {k: h[k] for k in ("ok", "errors", "warnings")} for n, h in doc["hosts"].items()},
+        emit({"schema": SCHEMA, "ok": ok, "hosts": {n: {k: h[k] for k in ("ok", "errors", "warnings")} for n, h in doc["hosts"].items()},
               "suggestions": doc.get("suggestions", []), "conformance": doc.get("conformance")})
     else:
         for name in sorted(doc["hosts"]):
@@ -417,7 +417,7 @@ def _explain_cmd(args) -> int:
     h = doc["hosts"][args.host]
     active = prim in (h["user_values"][user].get("active", []) if user else h["active"])
     if args.json:
-        emit({"schema": 1, "host": args.host, "user": user, "primitive": prim, "slot": slot,
+        emit({"schema": SCHEMA, "host": args.host, "user": user, "primitive": prim, "slot": slot,
               "scope": meta.get("scope"), "merge": meta.get("merge"), "type": meta.get("type"),
               "active": active,
               "value": r.get("value") if r else None, "defined": bool(r and r.get("defined")),
@@ -772,12 +772,12 @@ def _batch_cmd(args) -> int:
         files, result = run_batch(config, ops, yes=args.yes)
     except BatchError as e:
         if args.json:
-            emit({"schema": 1, "op": "batch", "error": {"code": e.code, "message": e.message, "index": e.index}})
+            emit({"schema": SCHEMA, "op": "batch", "error": {"code": e.code, "message": e.message, "index": e.index}})
         else:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     if args.json:
-        emit({"schema": 1, "op": "batch", "count": len(ops),
+        emit({"schema": SCHEMA, "op": "batch", "count": len(ops),
               "files": [{"file": f["path"], "created": f["created"], "diff": f["diff"]} for f in files], **result})
         return 1 if result["reverted"] else 0
     paths_ = ", ".join(f["path"] for f in files)
@@ -821,7 +821,7 @@ def _edit_cmd(args) -> int:
     if args.yes:
         result = apply_edit(config, before, edit)
     if args.json:
-        emit({"schema": 1, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"], **result})
+        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"], **result})
     else:
         print(edit["diff"].rstrip("\n") or t("graph.no_diff"))
         if not args.yes:

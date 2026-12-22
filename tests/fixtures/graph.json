@@ -92,12 +92,15 @@
   "host": [
    "users",
    "use",
-   "off"
+   "off",
+   "take"
   ],
   "set": [
    "use",
    "off",
-   "description"
+   "description",
+   "roles",
+   "from"
   ],
   "user": [
    "use",
@@ -135,6 +138,7 @@
     "tui/aliases"
    ],
    "ok": true,
+   "roles": [],
    "sets": [
     {
      "attached_in": "hosts/desktop/host.toml",
@@ -403,6 +407,7 @@
    "file": "hosts/laptop/host.toml",
    "off": [],
    "ok": false,
+   "roles": [],
    "sets": [],
    "spec_files": {
     "nix": null,
@@ -601,12 +606,15 @@
  },
  "namespace": "t",
  "nix_spec": {},
- "schema": 1,
+ "roles": {},
+ "schema": 2,
  "sets": {
   "base": {
    "description": "",
+   "from": {},
    "off": [],
    "path": "sets/base.toml",
+   "roles": {},
    "spec_files": {
     "nix": null,
     "toml": "sets/base.toml"
@@ -639,8 +647,10 @@
   },
   "old": {
    "description": "Nobody uses this.",
+   "from": {},
    "off": [],
    "path": "sets/old.toml",
+   "roles": {},
    "spec_files": {
     "nix": null,
     "toml": "sets/old.toml"
@@ -653,8 +663,10 @@
   },
   "studio": {
    "description": "Tools for the studio.",
+   "from": {},
    "off": [],
    "path": "sets/studio.toml",
+   "roles": {},
    "spec_files": {
     "nix": null,
     "toml": "sets/studio.toml"

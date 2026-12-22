@@ -1,0 +1,1161 @@
+{
+ "accepts": {
+  "host": [
+   "host"
+  ],
+  "set": [
+   "host",
+   "user",
+   "user@host"
+  ],
+  "user": [
+   "user"
+  ],
+  "user@host": [
+   "user",
+   "user@host"
+  ]
+ },
+ "catalog": [
+  {
+   "description": "A server the viewers of a group connect to.",
+   "halves": [
+    "system"
+   ],
+   "kind": "service",
+   "level": "host",
+   "name": "beacon",
+   "needs": [],
+   "owns": [],
+   "path": "modules/beacon",
+   "slots": {
+    "port": {
+     "default": 8999,
+     "description": "Port it listens on.",
+     "merge": "single",
+     "required": false,
+     "scope": "host",
+     "type": "signed integer"
+    },
+    "viewers": {
+     "default": [],
+     "description": "Hosts allowed in.",
+     "merge": "single",
+     "required": false,
+     "scope": "host",
+     "type": "list of string"
+    }
+   }
+  },
+  {
+   "description": "Connects to the group's beacon.",
+   "halves": [
+    "system"
+   ],
+   "kind": "program",
+   "level": "host",
+   "name": "viewer",
+   "needs": [],
+   "owns": [],
+   "path": "modules/viewer",
+   "slots": {
+    "port": {
+     "description": "Port of the beacon.",
+     "merge": "single",
+     "required": true,
+     "scope": "host",
+     "type": "signed integer"
+    },
+    "server": {
+     "description": "Host of the beacon.",
+     "merge": "single",
+     "required": true,
+     "scope": "host",
+     "type": "string"
+    }
+   }
+  }
+ ],
+ "conformance": null,
+ "files": {
+  "host": "hosts/{host}/host.toml",
+  "set": "sets/{set}.toml",
+  "user": "users/{user}/user.toml",
+  "user@host": "users/{user}/on/{host}.toml"
+ },
+ "frame_keys": {
+  "host": [
+   "users",
+   "use",
+   "off",
+   "take"
+  ],
+  "set": [
+   "use",
+   "off",
+   "description",
+   "roles",
+   "from"
+  ],
+  "user": [
+   "use",
+   "off"
+  ],
+  "user@host": [
+   "use",
+   "off"
+  ]
+ },
+ "generator": "ariadne compiler",
+ "hosts": {
+  "desktop": {
+   "active": [
+    "viewer"
+   ],
+   "cuts": [],
+   "deviations": [],
+   "errors": [],
+   "file": "hosts/desktop/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [
+    {
+     "role": "viewer",
+     "set": "watch"
+    }
+   ],
+   "sets": [
+    {
+     "attached_in": "hosts/desktop/host.toml",
+     "name": "watch",
+     "via": [
+      "watch"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/desktop/host.toml"
+   },
+   "tree": [
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "primitive",
+     "name": "viewer",
+     "on": true,
+     "via": [
+      "watch",
+      "viewer"
+     ]
+    },
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "set",
+     "name": "watch",
+     "on": false,
+     "via": [
+      "watch"
+     ]
+    },
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "role",
+     "name": "watch/viewer",
+     "on": false,
+     "via": [
+      "watch",
+      "watch/viewer"
+     ]
+    }
+   ],
+   "use": [
+    "watch"
+   ],
+   "user_values": {},
+   "users": [],
+   "values": {
+    "beacon": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": 8999,
+        "wins": true
+       }
+      ],
+      "value": 8999
+     },
+     "viewers": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": [],
+        "wins": true
+       }
+      ],
+      "value": []
+     }
+    },
+    "viewer": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/desktop/host.toml",
+         "hosts": [
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "server",
+         "set": "watch",
+         "slot": "beacon.port",
+         "via": [
+          "watch"
+         ]
+        },
+        "value": 9000,
+        "wins": true
+       }
+      ],
+      "value": 9000
+     },
+     "server": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/desktop/host.toml",
+         "hosts": [
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "server",
+         "set": "watch",
+         "slot": null,
+         "via": [
+          "watch"
+         ]
+        },
+        "value": "laptop",
+        "wins": true
+       }
+      ],
+      "value": "laptop"
+     }
+    }
+   },
+   "warnings": []
+  },
+  "laptop": {
+   "active": [
+    "beacon",
+    "viewer"
+   ],
+   "cuts": [],
+   "deviations": [],
+   "errors": [],
+   "file": "hosts/laptop/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [
+    {
+     "role": "server",
+     "set": "watch"
+    },
+    {
+     "role": "viewer",
+     "set": "watch"
+    }
+   ],
+   "sets": [
+    {
+     "attached_in": "hosts/laptop/host.toml",
+     "name": "watch",
+     "via": [
+      "watch"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/laptop/host.toml"
+   },
+   "tree": [
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "primitive",
+     "name": "beacon",
+     "on": true,
+     "via": [
+      "watch",
+      "watch/server",
+      "beacon"
+     ]
+    },
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "primitive",
+     "name": "viewer",
+     "on": true,
+     "via": [
+      "watch",
+      "viewer"
+     ]
+    },
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "set",
+     "name": "watch",
+     "on": false,
+     "via": [
+      "watch"
+     ]
+    },
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "role",
+     "name": "watch/server",
+     "on": false,
+     "via": [
+      "watch",
+      "watch/server"
+     ]
+    },
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "role",
+     "name": "watch/viewer",
+     "on": false,
+     "via": [
+      "watch",
+      "watch/viewer"
+     ]
+    }
+   ],
+   "use": [
+    "watch"
+   ],
+   "user_values": {},
+   "users": [],
+   "values": {
+    "beacon": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": 8999,
+        "wins": false
+       },
+       {
+        "level": 2,
+        "source": {
+         "kind": "file",
+         "path": "hosts/laptop/host.toml"
+        },
+        "value": 9000,
+        "wins": true
+       }
+      ],
+      "value": 9000
+     },
+     "viewers": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": [],
+        "wins": false
+       },
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/laptop/host.toml",
+         "hosts": [
+          "desktop",
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "viewer",
+         "set": "watch",
+         "slot": null,
+         "via": [
+          "watch",
+          "watch/server"
+         ]
+        },
+        "value": [
+         "desktop",
+         "laptop"
+        ],
+        "wins": true
+       }
+      ],
+      "value": [
+       "desktop",
+       "laptop"
+      ]
+     }
+    },
+    "viewer": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/laptop/host.toml",
+         "hosts": [
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "server",
+         "set": "watch",
+         "slot": "beacon.port",
+         "via": [
+          "watch"
+         ]
+        },
+        "value": 9000,
+        "wins": true
+       }
+      ],
+      "value": 9000
+     },
+     "server": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/laptop/host.toml",
+         "hosts": [
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "server",
+         "set": "watch",
+         "slot": null,
+         "via": [
+          "watch"
+         ]
+        },
+        "value": "laptop",
+        "wins": true
+       }
+      ],
+      "value": "laptop"
+     }
+    }
+   },
+   "warnings": []
+  },
+  "media-box": {
+   "active": [
+    "viewer"
+   ],
+   "cuts": [],
+   "deviations": [],
+   "errors": [],
+   "file": "hosts/media-box/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [],
+   "sets": [
+    {
+     "attached_in": "hosts/media-box/host.toml",
+     "name": "watch",
+     "via": [
+      "watch"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/media-box/host.toml"
+   },
+   "tree": [
+    {
+     "file": "hosts/media-box/host.toml",
+     "kind": "primitive",
+     "name": "viewer",
+     "on": true,
+     "via": [
+      "watch",
+      "viewer"
+     ]
+    },
+    {
+     "file": "hosts/media-box/host.toml",
+     "kind": "set",
+     "name": "watch",
+     "on": false,
+     "via": [
+      "watch"
+     ]
+    }
+   ],
+   "use": [
+    "watch"
+   ],
+   "user_values": {},
+   "users": [],
+   "values": {
+    "beacon": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": 8999,
+        "wins": true
+       }
+      ],
+      "value": 8999
+     },
+     "viewers": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": [],
+        "wins": true
+       }
+      ],
+      "value": []
+     }
+    },
+    "viewer": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/media-box/host.toml",
+         "hosts": [
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "server",
+         "set": "watch",
+         "slot": "beacon.port",
+         "via": [
+          "watch"
+         ]
+        },
+        "value": 9000,
+        "wins": true
+       }
+      ],
+      "value": 9000
+     },
+     "server": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/media-box/host.toml",
+         "hosts": [
+          "laptop"
+         ],
+         "kind": "role",
+         "path": "sets/watch.toml",
+         "role": "server",
+         "set": "watch",
+         "slot": null,
+         "via": [
+          "watch"
+         ]
+        },
+        "value": "laptop",
+        "wins": true
+       }
+      ],
+      "value": "laptop"
+     }
+    }
+   },
+   "warnings": []
+  },
+  "nas": {
+   "active": [
+    "beacon",
+    "viewer"
+   ],
+   "cuts": [],
+   "deviations": [],
+   "errors": [],
+   "file": "hosts/nas/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [
+    {
+     "role": "server",
+     "set": "party"
+    }
+   ],
+   "sets": [
+    {
+     "attached_in": "hosts/nas/host.toml",
+     "name": "party",
+     "via": [
+      "party"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": "hosts.nas",
+    "toml": null
+   },
+   "tree": [
+    {
+     "file": "hosts/nas/host.toml",
+     "kind": "primitive",
+     "name": "beacon",
+     "on": true,
+     "via": [
+      "party",
+      "party/server",
+      "beacon"
+     ]
+    },
+    {
+     "file": "hosts/nas/host.toml",
+     "kind": "set",
+     "name": "party",
+     "on": false,
+     "via": [
+      "party"
+     ]
+    },
+    {
+     "file": "hosts/nas/host.toml",
+     "kind": "role",
+     "name": "party/server",
+     "on": false,
+     "via": [
+      "party",
+      "party/server"
+     ]
+    },
+    {
+     "file": "hosts/nas/host.toml",
+     "kind": "primitive",
+     "name": "viewer",
+     "on": true,
+     "via": [
+      "party",
+      "viewer"
+     ]
+    }
+   ],
+   "use": [
+    "party"
+   ],
+   "user_values": {},
+   "users": [],
+   "values": {
+    "beacon": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": 8999,
+        "wins": false
+       },
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/nas/host.toml",
+         "attr": "sets.party.roles.server.beacon.port",
+         "kind": "set",
+         "line": 10,
+         "path": "spec.nix",
+         "role": "server",
+         "set": "party",
+         "via": [
+          "party",
+          "party/server"
+         ]
+        },
+        "value": 7100,
+        "wins": true
+       }
+      ],
+      "value": 7100
+     },
+     "viewers": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": [],
+        "wins": false
+       },
+       {
+        "level": 2,
+        "source": {
+         "attr": "hosts.nas.beacon.viewers",
+         "kind": "nix",
+         "line": 4,
+         "path": "spec.nix"
+        },
+        "value": [
+         "guest"
+        ],
+        "wins": true
+       }
+      ],
+      "value": [
+       "guest"
+      ]
+     }
+    },
+    "viewer": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/nas/host.toml",
+         "attr": "sets.party.from.viewer.port",
+         "hosts": [
+          "nas"
+         ],
+         "kind": "role",
+         "line": 9,
+         "path": "spec.nix",
+         "role": "server",
+         "set": "party",
+         "slot": "beacon.port",
+         "via": [
+          "party"
+         ]
+        },
+        "value": 7100,
+        "wins": true
+       }
+      ],
+      "value": 7100
+     },
+     "server": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/nas/host.toml",
+         "attr": "sets.party.from.viewer.server",
+         "hosts": [
+          "nas"
+         ],
+         "kind": "role",
+         "line": 9,
+         "path": "spec.nix",
+         "role": "server",
+         "set": "party",
+         "slot": null,
+         "via": [
+          "party"
+         ]
+        },
+        "value": "nas",
+        "wins": true
+       }
+      ],
+      "value": "nas"
+     }
+    }
+   },
+   "warnings": []
+  },
+  "tv": {
+   "active": [
+    "viewer"
+   ],
+   "cuts": [],
+   "deviations": [],
+   "errors": [],
+   "file": "hosts/tv/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [
+    {
+     "role": "viewer",
+     "set": "party"
+    }
+   ],
+   "sets": [
+    {
+     "attached_in": "hosts/tv/host.toml",
+     "name": "party",
+     "via": [
+      "party"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": "hosts.tv",
+    "toml": null
+   },
+   "tree": [
+    {
+     "file": "hosts/tv/host.toml",
+     "kind": "set",
+     "name": "party",
+     "on": false,
+     "via": [
+      "party"
+     ]
+    },
+    {
+     "file": "hosts/tv/host.toml",
+     "kind": "role",
+     "name": "party/viewer",
+     "on": false,
+     "via": [
+      "party",
+      "party/viewer"
+     ]
+    },
+    {
+     "file": "hosts/tv/host.toml",
+     "kind": "primitive",
+     "name": "viewer",
+     "on": true,
+     "via": [
+      "party",
+      "viewer"
+     ]
+    }
+   ],
+   "use": [
+    "party"
+   ],
+   "user_values": {},
+   "users": [],
+   "values": {
+    "beacon": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": 8999,
+        "wins": true
+       }
+      ],
+      "value": 8999
+     },
+     "viewers": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": [],
+        "wins": true
+       }
+      ],
+      "value": []
+     }
+    },
+    "viewer": {
+     "port": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/tv/host.toml",
+         "attr": "sets.party.from.viewer.port",
+         "hosts": [
+          "nas"
+         ],
+         "kind": "role",
+         "line": 9,
+         "path": "spec.nix",
+         "role": "server",
+         "set": "party",
+         "slot": "beacon.port",
+         "via": [
+          "party"
+         ]
+        },
+        "value": 7100,
+        "wins": true
+       }
+      ],
+      "value": 7100
+     },
+     "server": {
+      "defined": true,
+      "layers": [
+       {
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/tv/host.toml",
+         "attr": "sets.party.from.viewer.server",
+         "hosts": [
+          "nas"
+         ],
+         "kind": "role",
+         "line": 9,
+         "path": "spec.nix",
+         "role": "server",
+         "set": "party",
+         "slot": null,
+         "via": [
+          "party"
+         ]
+        },
+        "value": "nas",
+        "wins": true
+       }
+      ],
+      "value": "nas"
+     }
+    }
+   },
+   "warnings": []
+  }
+ },
+ "namespace": "t",
+ "nix_spec": {
+  "hosts/nas/host.toml": {
+   "attr": "hosts.nas",
+   "line": 4,
+   "off": [],
+   "path": "spec.nix",
+   "use": [
+    "party"
+   ],
+   "users": [],
+   "values": {
+    "beacon": {
+     "viewers": [
+      "guest"
+     ]
+    }
+   }
+  },
+  "hosts/tv/host.toml": {
+   "attr": "hosts.tv",
+   "line": 5,
+   "off": [],
+   "path": "spec.nix",
+   "use": [
+    "party"
+   ],
+   "users": [],
+   "values": {}
+  },
+  "sets/party.toml": {
+   "attr": "sets.party",
+   "line": 6,
+   "off": [],
+   "path": "spec.nix",
+   "use": [
+    "viewer"
+   ],
+   "values": {}
+  }
+ },
+ "roles": {
+  "party": {
+   "server": [
+    "nas"
+   ],
+   "viewer": [
+    "tv"
+   ]
+  },
+  "watch": {
+   "server": [
+    "laptop"
+   ],
+   "viewer": [
+    "desktop",
+    "laptop"
+   ]
+  }
+ },
+ "schema": 2,
+ "sets": {
+  "party": {
+   "description": "Watch together, from Nix.",
+   "from": {
+    "viewer": {
+     "port": {
+      "role": "server",
+      "slot": "beacon.port"
+     },
+     "server": {
+      "role": "server",
+      "slot": null
+     }
+    }
+   },
+   "off": [],
+   "path": "sets/party.toml",
+   "roles": {
+    "server": {
+     "description": "",
+     "from": {},
+     "many": false,
+     "use": [
+      "beacon"
+     ],
+     "values": {
+      "beacon": {
+       "port": 7100
+      }
+     }
+    },
+    "viewer": {
+     "description": "",
+     "from": {},
+     "many": true,
+     "use": [],
+     "values": {}
+    }
+   },
+   "spec_files": {
+    "nix": "sets.party",
+    "toml": null
+   },
+   "use": [
+    "viewer"
+   ],
+   "used_by": [
+    {
+     "cuts": [],
+     "host": "nas",
+     "user": null
+    },
+    {
+     "cuts": [],
+     "host": "tv",
+     "user": null
+    }
+   ],
+   "values": {}
+  },
+  "watch": {
+   "description": "Watch together: a viewer everywhere, the beacon on the server.",
+   "from": {
+    "viewer": {
+     "port": {
+      "role": "server",
+      "slot": "beacon.port"
+     },
+     "server": {
+      "role": "server",
+      "slot": null
+     }
+    }
+   },
+   "off": [],
+   "path": "sets/watch.toml",
+   "roles": {
+    "server": {
+     "description": "Runs the beacon.",
+     "from": {
+      "beacon": {
+       "viewers": {
+        "role": "viewer",
+        "slot": null
+       }
+      }
+     },
+     "many": false,
+     "use": [
+      "beacon"
+     ],
+     "values": {}
+    },
+    "viewer": {
+     "description": "",
+     "from": {},
+     "many": true,
+     "use": [],
+     "values": {}
+    }
+   },
+   "spec_files": {
+    "nix": null,
+    "toml": "sets/watch.toml"
+   },
+   "use": [
+    "viewer"
+   ],
+   "used_by": [
+    {
+     "cuts": [],
+     "host": "desktop",
+     "user": null
+    },
+    {
+     "cuts": [],
+     "host": "laptop",
+     "user": null
+    },
+    {
+     "cuts": [],
+     "host": "media-box",
+     "user": null
+    }
+   ],
+   "values": {}
+  }
+ },
+ "sources": [
+  "toml",
+  "nix"
+ ],
+ "suggestions": []
+}

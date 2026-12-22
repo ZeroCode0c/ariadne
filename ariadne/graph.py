@@ -777,8 +777,10 @@ def _batch_cmd(args) -> int:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     if args.json:
+        from .ops import canonical_list  # SPEC §1.6: the edits as canonical ops
         emit({"schema": SCHEMA, "op": "batch", "count": len(ops),
-              "files": [{"file": f["path"], "created": f["created"], "diff": f["diff"]} for f in files], **result})
+              "files": [{"file": f["path"], "created": f["created"], "diff": f["diff"]} for f in files], **result,
+              "ops": canonical_list(ops)})
         return 1 if result["reverted"] else 0
     paths_ = ", ".join(f["path"] for f in files)
     for f in files:
@@ -821,7 +823,9 @@ def _edit_cmd(args) -> int:
     if args.yes:
         result = apply_edit(config, before, edit)
     if args.json:
-        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"], **result})
+        from .ops import canonical_list  # SPEC §1.6: the edit as a canonical op
+        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"], **result,
+              "ops": canonical_list([(op, args.target, {name: getattr(args, name) for name in OP_ARGS[op]})])})
     else:
         print(edit["diff"].rstrip("\n") or t("graph.no_diff"))
         if not args.yes:

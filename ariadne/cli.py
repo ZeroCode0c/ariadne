@@ -1,4 +1,4 @@
-"""ariadne command line: graph | check | explain | spec (docs/SPEC.md §1).
+"""ariadne command line: graph | check | explain | spec | ops (docs/SPEC.md §1).
 
 Errors are a document on stdout with --json ({"schema": 2, "error": {code, message}})
 and a line on stderr without it; either way the exit code is 2.
@@ -9,7 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import __version__, graph, i18n
+from . import __version__, graph, i18n, ops
 from .core import SCHEMA, AriadneError, emit, t
 
 
@@ -20,6 +20,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--flake", metavar="PATH", help=t("core.opt_flake"))
     sub = parser.add_subparsers(dest="command", metavar="<command>")
     graph.register(sub)
+    ops.register(sub)
     return parser
 
 

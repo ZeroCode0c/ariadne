@@ -9,7 +9,7 @@ for work in progress: [CONTRACT.md](CONTRACT.md).
 **Compatibility with nixctl**, where this started: `nixctl.lib.compiler` re-exports
 `lib.compiler` with `namespace` defaulting to `"nixctl"` (and a deprecation warning),
 the CLI also reads a flake's `nixctl.graph`, and `nixctl graph|check|explain|spec` call
-this CLI with the same JSON.
+this CLI with the same JSON. nixctl records `spec` edits in commits as ops (§1.6).
 
 ## 1. Configuration graph (the `ariadne` CLI)
 
@@ -282,6 +282,134 @@ old data with exactly that change (an empty table counts as absent), otherwise
 `TomlEditError` and nothing is written (`graph_cannot_edit`). That check is what
 protects files the line scanner misreads (dotted keys, inline tables, a
 `[table]`-looking line inside a multi-line string).
+
+### 1.6 Operations (`ariadne ops`, `ariadne/ops.py`)
+
+An **op** is one `spec` edit in a canonical form, so that a tool that moves spec
+changes between machines (nixctl, through Git) can record what was edited, replay
+it and tell which edits get in each other's way. Ariadne owns the format; it never
+commits or pushes.
+
+**Format (version 1).** `{"v": 1, "op", "target", "args": [str…]}`: the shape `spec
+batch` reads plus `v`, so an op can be fed back to `spec batch` as it is.
+
+| Field | Canonical form |
+|---|---|
+| `v` | `1`, the op format's version. A reader refuses any other (`ops_version`); a new version is a new number, never a change of meaning within one. |
+| `op` | one of the eight ops of §1.4 |
+| `target` | `host:H`, `user:U`, `user:U@H` or `set:S`, as `spec` parses it (§1.4) |
+| `args` | as in a batch: `set` `["P.S", VALUE]`, `unset` `["P.S"]`, `add`/`remove` `["P.S", ITEM]`, `attach`/`detach`/`off`/`on` `["NODE"]` |
+
+`P.S` is two bare keys. ITEM and NODE stay the strings given (`add … 3` adds the
+string `"3"`, as `spec` does). VALUE is read as `spec` reads it (a TOML literal, else a
+plain string) and written back as the one TOML literal the editor (§1.5) writes for
+it: `fast`, `"fast"` and `'fast'` → `"fast"`; `[ 1,2 ]` → `[1, 2]`; `1.50` → `1.5`.
+Parsing the canonical literal gives the same value, and canonicalizing it again
+changes nothing. Values that are not booleans, numbers, strings or lists of them
+(inline tables, dates) are refused (`ops_invalid`), as `spec` refuses to write them.
+
+The **compact JSON** of an op is its keys in the order `v`, `op`, `target`, `args`,
+no spaces (`separators=(",", ":")`), non-ASCII kept: always the same bytes, one line.
+
+**`ops` in `spec` results.** Every `spec OP … --json` and `spec batch --json` result
+(dry run or written) has `"ops": [op…]`: the edits it was given, canonical, in their
+order, including edits of a batch that cancel out. A tool that commits the files
+`spec --yes` wrote puts exactly these in the commit message.
+
+**Trailers.** One Git trailer per op, in the commit message's trailer block (its last
+paragraph, as `git interpret-trailers` reads it), in the order the ops were applied:
+
+```
+Ariadne-Op: {"v":1,"op":"set","target":"host:desktop","args":["engine.mode","\"fast\""]}
+Ariadne-Op: {"v":1,"op":"attach","target":"set:studio","args":["base"]}
+```
+
+The value is the op's compact JSON; `v` in each line is the schema marker, so lines
+of different versions can be told apart one by one.
+
+**Files.** An op's file comes from its target with the compiler's fixed `files`
+(§1.2, §2.2): `hosts/{host}/host.toml`, `users/{user}/user.toml`,
+`users/{user}/on/{host}.toml`, `sets/{set}.toml`, relative to the flake. These four
+patterns are the **spec files**; nothing else under `hosts/`, `users/` or `sets/`
+(a `hardware.nix`, say) is one. A target with a `.` or `..` path segment or a
+backslash in a name resolves to no file (`ops_invalid` when read from a trailer).
+
+**Applying an op** to the text of its file (`ops.apply`) is what `spec` does to that
+file, through the same editor, without the graph: no check of names, scopes or the
+Nix spec, only of the file. Status `applied`, or `already` when the file has the
+op's effect already (where `spec` says `graph_noop`; for `set`, an equal value, and
+the line is still rewritten as `spec` rewrites it). A file that cannot take it:
+`ops_bad_file` (not TOML), `ops_not_a_list` (`add`/`remove`/`attach`/… on a value
+that is not a list), `ops_cannot_edit` (§1.5 refuses). Applied in order to a set of
+files, an absent file starts empty and stays absent if it ends empty, as `spec batch`
+writes no file whose edits cancel out.
+
+**`ariadne ops REV [--json]`** and **`ariadne ops REV1..REV2 [--json]`** read Git only
+(the flake's repository; the flake may be a subdirectory of it). REV is any commit;
+a range is anything with `..` that `git rev-list` takes, listed oldest first
+(`--topo-order`). Output:
+
+```json
+{"schema": 2, "op": "ops", "version": 1, "rev": "main..HEAD", "skipped": 0,
+ "commits": [{"commit": "<sha>", "parents": ["<sha>"], "subject": "…", "merge": false,
+              "files": ["hosts/desktop/host.toml"], "ops": [op…], "invalid": [],
+              "manual": false, "differs": [], "replay_error": null}]}
+```
+
+- `files`: the spec files the commit changes against its first parent (none for a
+  root commit: every spec file it has). `ops`: its trailers, read back and made
+  canonical. `invalid`: trailers that cannot be read, `{"trailer", "code"}` with
+  code `ops_invalid` or `ops_version`.
+- `manual` is `true` when replaying `ops` on the parent's files (`ops.apply`, every
+  file the ops or the commit touch) does **not** give the commit's files byte for
+  byte, when a trailer is invalid, or when an op cannot be applied
+  (`replay_error: {"code", "message", "index"}`); `differs` lists the files that end
+  different. So a commit with spec changes and no trailers is manual, and so is one
+  with trailers whose changes are not in it. `false`: the ops alone explain it.
+- A **merge** (`merge: true`) is listed with its trailers and `manual: null`: it is
+  not judged, its changes are its parents'.
+- A commit with **no spec changes and no trailers** is not listed; `skipped` counts
+  them. `ops REV` of such a commit gives `"commits": []`.
+
+Text output: one line per commit (short hash, subject, `[manual]` or not), its ops
+one per line. Errors (`--json`: the document of §1): `ops_not_a_repo`,
+`ops_bad_revision`, `ops_git_failed`. A revision named `commutes` is written
+`refs/heads/commutes`.
+
+**Commutation.** `ops.commutes(a, b)` → `independent` | `same` | `clash`, from each
+op's **key**: `(file, "P.S")` for `set`, `unset`, `add`, `remove`; `(file, "use")`
+for `attach`, `detach`; `(file, "off")` for `off`, `on`.
+
+| `a` and `b` | Result |
+|---|---|
+| different keys (another file, another slot, `use` vs `off`) | `independent` |
+| `add`/`remove` (or `attach`/`detach`, `off`/`on`) of different items | `independent` |
+| the same op on the same item; `set` of the same canonical value; `unset` twice | `same` |
+| `add x` vs `remove x`, `attach N` vs `detach N`, `off N` vs `on N` | `clash` |
+| `set S a` vs `set S b` (canonical literals differ: `1` vs `1.0` too) | `clash` |
+| `set` vs `unset` of the same slot | `clash` |
+| `set` or `unset` vs `add`/`remove` on the same slot (a whole list against one item, `union` slots included) | `clash` |
+
+- `independent`: in either order both take effect, neither becomes `already`, and
+  the files end with the **same data**. The text is byte-identical too except where
+  a new line lands: two edits that each add (or drop) a key, a table or a list item
+  in the same file put them in the order they ran (`add x` then `add y` gives
+  `["x", "y"]`, the other order `["y", "x"]`; a table emptied by one `unset` and
+  created again by another op moves to the end).
+- `same`: one effect; after either, the other is `already` and changes nothing.
+- `clash`: the order decides, or one undoes the other. The last two rows are
+  conservative: `unset S` vs `remove S x` end the same either way, but a whole value
+  against one of its items is reported, not guessed.
+- Commutation is about **files**, not about the graph: `user:U` vs `user:U@H` on the
+  same slot, or a set vs a host, are different files and so `independent`, even
+  though on that machine the nearer layer decides the value (§2.3). Whether the
+  combined result is what a person wants is the graph's question (`explain`), not
+  this one.
+
+**`ariadne ops commutes [--json]`** reads a JSON array of two ops on stdin (`v` may
+be left out; batch entries are ops) and prints the result, or with `--json`
+`{"schema":2,"op":"commutes","version":1,"result","ops":[a,b],"keys":[[file,key],[file,key]]}`.
+Bad input: `ops_invalid` / `ops_version`, exit 2.
 
 ## 2. Configuration compiler (`nix/compiler`)
 

@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Ops (SPEC §1.6): every `spec`/`spec batch --json` result has `ops`, the edits in a
+  canonical, versioned form (`{"v":1,"op","target","args"}`); `Ariadne-Op:` commit
+  trailers; `ariadne ops REV` / `REV1..REV2` lists each commit's ops and whether
+  they reproduce it (`manual`); `ariadne ops commutes` and `ops.commutes`
+  (`independent` / `same` / `clash`), with property tests.
 - The configuration compiler (`lib.compiler`) and the graph CLI (`ariadne graph`,
   `check`, `explain`, `spec`, `spec batch`), split out of nixctl with their history.
 - A watchable graph cache at `$XDG_CACHE_HOME/ariadne/graph.json`.

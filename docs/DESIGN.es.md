@@ -9,9 +9,9 @@ crear un conjunto o dibujar el atlas, léelo entero primero. Si algo de lo que
 quieres hacer contradice este documento, el cambio está mal planteado o este
 documento necesita revisarse antes; no lo resuelvas con una excepción callada.
 
-Al final (§10) se dice qué parte está implementada y cuál no; §11 a §13 son lo
+Al final (§10) se dice qué parte está implementada y cuál no; §11 a §14 son lo
 añadido después (fuentes de la especificación, nodos heredados, roles entre
-máquinas).
+máquinas, operaciones).
 
 ---
 
@@ -404,7 +404,7 @@ Errores que este diseño existe para evitar:
 
 ## 10. Estado
 
-Implementado (SPEC §2): todo lo de §2 a §8 y de §11 a §13, salvo lo que se lista
+Implementado (SPEC §2): todo lo de §2 a §8 y de §11 a §14, salvo lo que se lista
 abajo. Primitivas con huecos y alcances; nodos propios (fragmentos y efectos) que
 cuelgan de su origen; `use` y `off` en máquinas, usuarios y conjuntos, con
 encendido por alcanzabilidad y cortes a cualquier profundidad; dependencias
@@ -552,3 +552,39 @@ lo que escribe otra lectura (`role_chain`). El grafo dice quién tiene cada rol,
 conjunto y por máquina, y cada valor leído de un rol registra el rol y las máquinas
 de que salió, así que `explain` lo muestra y el atlas puede dibujar estas aristas
 entre máquinas como un tipo propio, distinto de las aristas de uso.
+
+## 14. Operaciones: ediciones que viajan
+
+Una persona edita la especificación en más de una máquina, y los archivos se
+vuelven a encontrar por Git (nixctl los lleva). Una fusión por líneas no sabe nada
+de la intención: dos líneas `attach` añadidas a la misma lista `use` son un
+conflicto de texto, mientras que un `add x` aquí y un `remove x` allá se fusionan
+limpiamente en un resultado que nadie pidió. Por eso cada edición de `spec` existe
+también como **operación**, la edición misma y no su diff, en una forma que Ariadne
+define y versiona (SPEC §1.6), y un commit lleva sus operaciones como trailers.
+
+- **La operación es lo que se le dijo a `spec`, en forma canónica**, no una
+  descripción del archivo resultante: una sola grafía por valor (el literal que
+  escribe el editor) y la forma que lee `spec batch`, así que una operación se le
+  puede volver a dar sin cambios. `v` permite sustituir el formato sin adivinar.
+- **Reproducir es puro.** Aplicar una operación toca solo su archivo, con el mismo
+  editor que usa `spec` y sin evaluar Nix: rápido, determinista y comprobable con
+  pruebas de propiedades. Lo que necesita el grafo (nombres, alcances, la
+  especificación en Nix, si el flake sigue compilando) lo comprueba `spec` cuando
+  por fin se escriben los archivos.
+- **Manual es un hecho, no una suposición.** Un commit es «manual» cuando reproducir
+  sus operaciones sobre su padre no da sus archivos de especificación byte a byte.
+  Entonces quien lo mueve sabe que debe llevar el diff y no las operaciones; si no
+  es manual, las operaciones lo cuentan todo y se pueden reproducir en otro sitio.
+- **La conmutación es de archivos.** Dos operaciones son independientes si tocan
+  claves distintas o elementos distintos de una lista; iguales si significan lo
+  mismo; un choque si su orden decide. Las capas (el archivo de un usuario frente al
+  de ese usuario en una máquina) no chocan: ambas ediciones se quedan y decide el
+  más cercano, como siempre (§5). Donde no es obvio (un valor entero frente a uno de
+  sus elementos) la tabla dice choque: una falsa alarma cuesta una pregunta; una
+  fusión equivocada en silencio cuesta una máquina rota.
+- **Los mismos datos, no siempre los mismos bytes.** Las ediciones se escriben donde
+  el editor pone las líneas nuevas (SPEC §1.5), así que dos inserciones
+  independientes en un archivo quedan en el orden en que se hicieron. Se promete
+  igualdad de datos, no de texto, porque el orden en que dos personas añadieron
+  cosas a una lista no tiene significado que conservar.

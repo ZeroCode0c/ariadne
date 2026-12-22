@@ -1064,8 +1064,10 @@ def _batch_cmd(args) -> int:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     if args.json:
+        from .ops import canonical_list
         emit({"schema": SCHEMA, "op": "batch", "count": len(ops), "files": [_file_doc(f) for f in files],
-              "statuses": statuses, "base": base, **result})
+              "statuses": statuses, "base": base, **result,
+              "ops": canonical_list(ops)})  # SPEC §1.6: the edits as canonical ops
         return _exit(result)
     paths_ = ", ".join(f["path"] for f in files)
     if base:
@@ -1120,9 +1122,10 @@ def _edit_cmd(args) -> int:
     _, _, result, base = run_edits(config, planner, yes=args.yes, expect=expect, base=args.base)
     edit = planned["edit"]
     if args.json:
+        from .ops import canonical_list
         emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"],
               "status": edit["status"], "old_sha256": edit["old_sha256"], "sha256": edit["sha256"], "base": base,
-              **result})
+              **result, "ops": canonical_list([(op, args.target, {name: getattr(args, name) for name in OP_ARGS[op]})])})
         return _exit(result)
     if base:
         print(t("graph.base_checked", rev=base["rev"], commit=base["commit"][:12]))

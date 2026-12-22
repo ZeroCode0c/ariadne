@@ -9,7 +9,8 @@ named *sets* which ones are on and with which values (spec files in TOML, Nix or
 the spec when the flake evaluates, turns it into NixOS and Home Manager modules, and
 publishes a graph of what each machine is made of and why. The `ariadne` CLI shows that
 graph (`graph`, `check`, `explain`) and edits the spec behind it (`spec`), keeping an
-edit only if the flake still compiles.
+edit only if the flake still compiles. `ops` reads the edits recorded in commits
+(canonical, versioned ops in `Ariadne-Op:` trailers) and tells which ones commute.
 
 **Status: experimental.** The interfaces may change. Contract: [docs/SPEC.md](docs/SPEC.md);
 design: [docs/DESIGN.md](docs/DESIGN.md).

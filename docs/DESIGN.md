@@ -9,8 +9,8 @@ primitive, create a set or draw the atlas, read all of it first. If something yo
 want to do contradicts this document, either the change is badly framed or this
 document needs revising first; do not solve it with a quiet exception.
 
-The end (§10) says which parts are implemented and which are not; §11 to §13 are
-the later additions (spec sources, legacy nodes, roles between machines).
+The end (§10) says which parts are implemented and which are not; §11 to §14 are
+the later additions (spec sources, legacy nodes, roles between machines, operations).
 
 ---
 
@@ -401,7 +401,7 @@ Mistakes this design exists to prevent:
 
 ## 10. Status
 
-Implemented (SPEC §2): everything in §2 to §8 and §11 to §13, except what is listed
+Implemented (SPEC §2): everything in §2 to §8 and §11 to §14, except what is listed
 below. Primitives with slots and scopes; owned nodes (fragments and effects) hanging
 from their origin; `use` and `off` on machines, users and sets, with
 on-by-reachability and cuts at any depth; dependencies (`needs`); requirements; "the
@@ -540,3 +540,37 @@ another read writes (`role_chain`). The graph lists who holds each role, per set
 per machine, and every value read from a role records the role and the machines it
 came from, so `explain` shows it and the atlas can draw these edges between machines
 as a kind of their own, distinct from use edges.
+
+## 14. Operations: edits that travel
+
+A person edits the spec on more than one machine, and the files meet again through
+Git (nixctl carries them). A line-based merge knows nothing of what was meant: two
+`attach` lines added to the same `use` list are a textual conflict, while an
+`add x` here and a `remove x` there merge cleanly into a result nobody asked for. So
+every `spec` edit also exists as an **op**, the edit itself rather than its diff, in
+a form Ariadne owns and versions (SPEC §1.6), and a commit carries its ops as
+trailers.
+
+- **The op is what `spec` was told, made canonical**, not a description of the
+  resulting file: one spelling per value (the literal the editor writes), the
+  shape `spec batch` reads, so an op can be fed back unchanged. `v` makes the format
+  replaceable without guessing.
+- **Replaying is pure.** Applying an op touches only its file, through the same
+  editor `spec` uses, without evaluating Nix: fast, deterministic, testable with
+  property tests. What needs the graph (names, scopes, the Nix spec, does the flake
+  still build) is checked when the files are finally written, by `spec` itself.
+- **Manual is a fact, not a guess.** A commit is "manual" when replaying its ops on
+  its parent does not give its spec files byte for byte. Then the tool moving it
+  knows it must carry the diff, not the ops; when it is not manual, the ops are the
+  whole story and can be replayed elsewhere.
+- **Commutation is about files.** Two ops are independent when they touch different
+  keys or different items of one list; the same when they mean the same; a clash
+  when their order decides. Layers (a user's file against the same user's file for
+  one machine) are not a clash: both edits stay, and the nearest decides, as
+  always (§5). Where it is not obvious (a whole value against one of its items), the
+  table says clash: a false alarm costs a question, a silent wrong merge costs a
+  broken machine.
+- **Same data, not always the same bytes.** Edits are written where the editor puts
+  new lines (§1.5 of SPEC), so two independent insertions in one file land in the
+  order they ran. That is promised as equal data, not equal text, because the order
+  in which two people added things to a list carries no meaning to keep.

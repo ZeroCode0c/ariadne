@@ -28,10 +28,12 @@ parallel never picks the same name or edits the same lines.
 | `docs/graph.schema.json` | the JSON Schema of the graph | — |
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
+| `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
 | `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing; catalogs | — |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per area (`-legacy`, `-nix`, `-roles`; the compiler reads all of them) | — |
-| `ariadne/i18n/<lang>/graph.json`, `core.json` | CLI messages | — |
+| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json` | CLI messages | — |
 | `tests/` | pytest: the CLI against `tests/fixtures/graph.json`, the schema (`test_graph_schema.py` with `minischema.py`), i18n | — |
+| `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
 
 ## 2. Rules for changes
 
@@ -75,3 +77,36 @@ parallel never picks the same name or edits the same lines.
 - **The CLI** knows the new kinds through `source_text` (sources `nix`, `set` with
   `role`/`attr`, `role`), `nodes` (role parts are cuttable nodes) and `_conformance`
   (the legacy line).
+
+## 4. Ops and what builds on them
+
+`ariadne/ops.py` imports from `graph.py` (`parse_target`, `OP_ARGS`, `USE_KEY`,
+`OFF_KEY`); `graph.py` imports `ops.canonical_list` only inside `_edit_cmd` and
+`_batch_cmd`, for the `ops` field of their results (the one place the two meet, kept
+to two lines, so `graph.py` can change around it). `ops.apply` repeats the file step of
+`graph.plan_edit` (what goes into `tomledit.edit`) without the graph's checks;
+`tests/test_ops.py::test_apply_is_what_spec_writes` keeps the two equal. If
+`plan_edit` changes how it edits a file, change `apply` with it (or make `plan_edit`
+call it).
+
+The API, for callers in this repository:
+
+| Name | Use |
+|---|---|
+| `canonical(op, target, args)`, `canonical_list(edits)`, `from_json(obj)` | make or read back an op (`OpError` `ops_invalid` / `ops_version`) |
+| `dumps(op)`, `trailer(op)`, `TRAILER`, `VERSION` | its compact JSON and trailer line |
+| `target_file(target)`, `key(op)`, `FILES`, `SPEC_FILE` | its file and key |
+| `apply(text, op)` → `(text, "applied" \| "already")` | one op on one file's text (`None`: absent); `OpError` `ops_bad_file` / `ops_not_a_list` / `ops_cannot_edit` |
+| `apply_all(texts, ops)` → `(texts, statuses)` | in order over `{path: text \| None}`; `ReplayError` (`index`) |
+| `commutes(a, b)` | `independent` / `same` / `clash` |
+| `commit_entry(repo, prefix, sha)`, `log(repo, rev)` | the Git side of `ariadne ops` |
+
+**Next: `ariadne replay --onto REV` (not built).** It takes the local ops (from
+`log(repo, "REV..HEAD")`, refusing commits with `manual: true` or a merge), reads
+REV's spec files (the blob reader `_blobs`), and for each op in order: `already` if
+`apply` says so on the current texts; `clash` if it clashes (`commutes`) with an op in
+`log(repo, "BASE..REV")` (BASE the merge base) and is not `already`; `precondition` if
+`apply` raises (or, when it writes, `spec batch` refuses it with the graph's checks);
+else `applied`. It writes through `spec batch` (one evaluation, undo on new errors),
+so the only new code is the classification; it never commits, and its result lists
+each op with its class and the `ops` to put in the commit nixctl makes.

@@ -30,6 +30,7 @@ parallel never picks the same name or edits the same lines.
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
 | `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
+| `ariadne/infer.py` | `ariadne ops infer` (SPEC §1.6): the pure `infer_file(path, before, after)` (ops from the data of both sides, exact when `ops.apply_all` reproduces the bytes) and the read-only Git side (`changed`, `run`); `ops._ops_cmd` dispatches to it | `infer_file infer changed run cmd` |
 | `ariadne/replay.py` | `spec replay --onto REV` (SPEC §1.9): the pure classification of local ops over REV and the run in a `--base` worktree; registered by `graph.register` under `spec` | `parse_input text_step graph_step classify pending applied run document register` |
 | `ariadne/scope.py` | the scope warning `graph_wide_effect` (SPEC §1.4): evaluates the edit and each alternative in a scratch checkout and compares graphs with `diff.py` | `warnings wide_effect message narrowing check_here TreeEvaluator owners` |
 | `ariadne/scope_heuristic.py` | the reachability model that only proposes cuts for the scope warning | `world trees reach active simulate cut_matches catalog_nodes` |
@@ -39,6 +40,7 @@ parallel never picks the same name or edits the same lines.
 | `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json`, `scope.json`, `replay.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`; `scope.json`: the scope warning; `replay.json`: `spec replay`; `i18n.catalog` globs every `*.json`: no registry) | — |
 | `tests/` | pytest: the CLI against `tests/fixtures/graph.json`, the schema (`test_graph_schema.py` with `minischema.py`), i18n, the diff (`test_diff.py`) | — |
 | `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
+| `tests/test_ops_infer.py` | `ops infer`: properties over random op sequences (exact means byte-identical replay), the reasons a change is not exact, and Git (working tree, `--staged`, untracked, intent-to-add, deletions, the round trip with `ops REV`) |
 | `tests/test_replay.py` | `spec replay`: properties of `classify` on texts, preconditions from the fixture graph, the CLI on a throwaway repository (fake loader, fake `nix` for the reference lock) | — |
 
 ## 2. Rules for changes
@@ -116,10 +118,17 @@ The API, for callers in this repository:
 | `canonical(op, target, args)`, `canonical_list(edits)`, `from_json(obj)` | make or read back an op (`OpError` `ops_invalid` / `ops_version`) |
 | `dumps(op)`, `trailer(op)`, `TRAILER`, `VERSION` | its compact JSON and trailer line |
 | `target_file(target)`, `key(op)`, `FILES`, `SPEC_FILE` | its file and key |
+| `target_of(path)` | the inverse of `target_file` (None: no target has that file) |
 | `apply(text, op)` → `(text, "applied" \| "already")` | one op on one file's text (`None`: absent); `OpError` `ops_bad_file` / `ops_not_a_list` / `ops_cannot_edit` |
 | `apply_all(texts, ops)` → `(texts, statuses)` | in order over `{path: text \| None}`; `ReplayError` (`index`) |
 | `commutes(a, b)` | `independent` / `same` / `clash` |
 | `commit_entry(repo, prefix, sha)`, `log(repo, rev)` | the Git side of `ariadne ops` |
+
+**`ops infer` (built, `ariadne/infer.py`, SPEC §1.6).** It only builds ops and judges
+them with `ops.apply_all`: a change to `apply` or to `tomledit` changes which files are
+exact, never the rule. nixctl calls it on the working tree with base `HEAD` for the
+paths it is about to commit and splits the commit by `files[].exact`; the exact files
+go in with the top-level `ops` as trailers.
 
 **`spec replay --onto REV` (built, `ariadne/replay.py`, SPEC §1.9).** The caller
 (nixctl) brings both lists: the local ops (`log(repo, "BASE..HEAD")`, after refusing

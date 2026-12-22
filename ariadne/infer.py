@@ -1,0 +1,242 @@
+"""`ariadne ops infer` (docs/SPEC.md §1.6, "Inferring ops"): the ops that turn one
+revision of a spec file into another, for changes that carry no `Ariadne-Op` trailers
+(edits by hand, by a viewer, by `spec` forwarded without its `ops`).
+
+`infer_file(path, before, after)` is pure: it parses both texts, works out the ops from
+the difference of their data, and calls the result exact only when applying those ops
+with `ops.apply` (the file step of `spec`) to `before` gives `after` byte for byte.
+`run(repo, base, paths, staged)` reads the two sides from Git (and the working tree) and
+never writes.
+"""
+
+from __future__ import annotations
+
+import json
+import tomllib
+from pathlib import Path
+
+from . import ops, tomledit
+from .core import SCHEMA, AriadneError, emit, load_config, t
+
+# Top-level keys that are not primitive tables (SPEC §2.2: frame keys and reserved names).
+FRAME = ("users", "use", "off", "description", "host", "on", "take", "roles", "from")
+LIST_OPS = {ops.USE_KEY: ("attach", "detach"), ops.OFF_KEY: ("off", "on")}
+
+# Why a file's change is not (exactly) its ops. In the order a reader checks them.
+DELETED, BAD_FILE, NO_TARGET = "deleted", "bad_file", "no_target"
+FRAME_KEY, SHAPE, REORDER = "frame", "shape", "reorder"
+CANNOT_APPLY, DATA, FORMAT = "cannot_apply", "data", "format"
+
+
+class _Inexact(Exception):
+    def __init__(self, code: str, **params):
+        super().__init__(code)
+        self.code, self.params = code, params
+
+
+def _reason(code: str, **params) -> dict:
+    return {"code": code, "message": t(f"ops.infer_{code}", **params)}
+
+
+def _same(a, b) -> bool:
+    """Equal TOML values, type for type (`1` is not `1.0` nor `true`)."""
+    def k(v):
+        return json.dumps(v, sort_keys=True, default=lambda x: f"<{type(x).__name__}>{x}")
+    return k(a) == k(b)
+
+
+def _strings(v) -> bool:
+    return isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
+def _edit_list(old: list, new: list) -> tuple[list, list] | None:
+    """(removed, added) such that appending the added items and removing the others, as
+    `add`/`remove` do (each item at most once), turns `old` into `new`; None when no
+    such edits give `new`'s order (or its repeats)."""
+    removed = [x for i, x in enumerate(old) if x not in new and x not in old[:i]]
+    added = [x for i, x in enumerate(new) if x not in old and x not in new[:i]]
+    got = [x for x in old if x not in removed]
+    for x in added:
+        if x not in got:
+            got.append(x)
+    return (removed, added) if got == new else None
+
+
+def _norm(data: dict) -> dict:
+    return {k: v for k, v in data.items() if not (isinstance(v, dict) and not v)}
+
+
+def _infer_ops(target: str, old: dict, new: dict) -> tuple[list[dict], list[tuple[str, dict]]]:
+    """The ops from data `old` to data `new`, and the reasons (code, params) for every
+    part of the difference they cannot express, in file order."""
+    out, why = [], []
+
+    def op(name, *args):
+        out.append(ops.canonical(name, target, list(args)))
+
+    # 1. the frame: `use` and `off`, then every other frame key
+    order = list(new)  # `use` and `off` in the order the new file has them (a new key lands last)
+    for k in sorted((ops.USE_KEY, ops.OFF_KEY), key=lambda k: order.index(k) if k in order else len(order)):
+        a, b = old.get(k, []), new.get(k, [])
+        if _same(a, b):
+            continue
+        if not (_strings(a) and _strings(b)):
+            why.append((SHAPE, {"ref": k}))
+            continue
+        if k in new and not b:  # `use = []`: detaching the last name drops the key
+            why.append((DATA, {}))
+        edits = _edit_list(a, b)
+        if edits is None:
+            why.append((REORDER, {"ref": k}))
+            continue
+        adding, dropping = LIST_OPS[k]
+        for x in edits[1]:  # adds first: a list never empties on the way, so its line stays
+            op(adding, x)
+        for x in edits[0]:
+            op(dropping, x)
+    keys = list(new) + [k for k in old if k not in new]
+    for k in keys:
+        if k in (ops.USE_KEY, ops.OFF_KEY) or _same(old.get(k), new.get(k)):
+            continue
+        if k in FRAME:
+            why.append((FRAME_KEY, {"ref": k}))
+        elif not all(isinstance(side.get(k, {}), dict) for side in (old, new)) or not tomledit.BARE_KEY.match(k):
+            why.append((SHAPE, {"ref": k}))
+    # 2. primitive tables: first those the new file drops (their header goes, before a
+    # new table lands at the end), then the new file's, in its order
+    gone = [k for k in old if k not in new]
+    for prim in gone + list(new):
+        a, b = old.get(prim, {}), new.get(prim, {})
+        if prim in FRAME or not isinstance(a, dict) or not isinstance(b, dict) or not tomledit.BARE_KEY.match(prim):
+            continue
+        unsets = []
+        for slot in list(b) + [s for s in a if s not in b]:
+            x, y = a.get(slot), b.get(slot)
+            ref = f"{prim}.{slot}"
+            if _same(x, y):
+                continue
+            if not tomledit.BARE_KEY.match(slot) or isinstance(x, dict) or isinstance(y, dict):
+                why.append((SHAPE, {"ref": ref}))
+                continue
+            if y is None:
+                unsets.append(ref)
+                continue
+            try:
+                literal = tomledit.format_value(y)
+            except tomledit.TomlEditError:
+                why.append((SHAPE, {"ref": ref}))
+                continue
+            if isinstance(x, list) and isinstance(y, list) and _strings(x) and _strings(y) or (x is None and _strings(y) and y):
+                edits = _edit_list(x or [], y)
+                if edits is not None:
+                    for item in edits[1]:
+                        op("add", ref, item)
+                    for item in edits[0]:
+                        op("remove", ref, item)
+                    continue
+                if sorted(x or []) == sorted(y):
+                    why.append((REORDER, {"ref": ref}))
+                    continue
+            op("set", ref, literal)
+        for ref in unsets:  # after the table's other edits: an emptied table would move
+            op("unset", ref)
+    return out, why
+
+
+def infer_file(path: str, before: bytes | None, after: bytes | None) -> dict:
+    """{"file", "ops", "exact", "reason"} for one spec file between two contents (None:
+    absent). `ops` are what could be inferred; only an exact file's ops reproduce it."""
+    doc = {"file": path, "ops": [], "exact": False, "reason": None}
+    if before == after:
+        return {**doc, "exact": True}
+    if after is None:
+        return {**doc, "reason": _reason(DELETED, path=path)}
+    target = ops.target_of(path)
+    if target is None:
+        return {**doc, "reason": _reason(NO_TARGET, path=path)}
+    try:
+        texts = [None if b is None else b.decode("utf-8") for b in (before, after)]
+        old, new = (tomllib.loads(x or "") for x in texts)
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
+        return {**doc, "reason": _reason(BAD_FILE, path=path, error=str(e))}
+    found, why = _infer_ops(target, old, new)
+    doc["ops"] = found
+    if why:
+        code, params = why[0]
+        return {**doc, "reason": _reason(code, **params)}
+    try:
+        replayed, _ = ops.apply_all({path: texts[0]}, found)
+    except ops.ReplayError as e:
+        return {**doc, "reason": _reason(CANNOT_APPLY, error=e.message)}
+    got = replayed.get(path)
+    if got is not None and got.encode("utf-8") == after:
+        return {**doc, "exact": True}
+    if got is None or _norm(tomllib.loads(got)) != _norm(new):
+        return {**doc, "reason": _reason(DATA)}
+    return {**doc, "reason": _reason(FORMAT, path=path)}
+
+
+def infer(files: list[tuple[str, bytes | None, bytes | None]]) -> tuple[list[dict], list[dict]]:
+    """(per-file documents, every op of the exact files in file order)."""
+    docs = [infer_file(p, a, b) for p, a, b in files]
+    return docs, [o for d in docs if d["exact"] for o in d["ops"]]
+
+
+# --- git (read only) -----------------------------------------------------------------
+
+def _names(raw: bytes) -> list[str]:
+    return [n for n in raw.decode("utf-8", "replace").split("\0") if n]
+
+
+def changed(repo: Path, commit: str, staged: bool) -> list[str]:
+    """The spec files that differ between `commit` and the index (`staged`) or the
+    working tree (tracked changes, intent-to-add, deletions and untracked files)."""
+    argv = ["diff", "--name-only", "--no-renames", "--relative", "-z"] + (["--cached"] if staged else [])
+    names = set(_names(ops._git(repo, *argv, commit, "--")))
+    if not staged:
+        names |= set(_names(ops._git(repo, "ls-files", "--others", "--exclude-standard", "-z", "--", ".")))
+    return sorted(n for n in names if ops.SPEC_FILE.match(n))
+
+
+def _check_path(raw: str) -> str:
+    p = raw.replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    if not ops.SPEC_FILE.match(p) or any(seg in (".", "..", "") for seg in p.split("/")):
+        raise AriadneError("ops_bad_path", t("ops.infer_bad_path", path=raw))
+    return p
+
+
+def run(repo: Path, base: str = "HEAD", paths: list[str] | None = None, *, staged: bool = False) -> dict:
+    prefix = ops._prefix(repo)
+    try:
+        commit = ops._git(repo, "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}").decode().strip()
+    except AriadneError as e:
+        raise AriadneError("ops_bad_revision", t("ops.bad_revision", rev=base, error=e.message))
+    names = changed(repo, commit, staged)
+    wanted = sorted({_check_path(p) for p in paths}) if paths else names
+    before = ops._blobs(repo, prefix, commit, wanted)
+    if staged:  # a path the index does not change is as at the commit (intent-to-add: absent)
+        moved = [p for p in wanted if p in set(names)]
+        index = ops._blobs(repo, prefix, "", moved)
+        after = {p: (index[p] if p in index else before[p]) for p in wanted}
+    else:
+        after = {p: ((repo / p).read_bytes() if (repo / p).is_file() else None) for p in wanted}
+    docs, all_ops = infer([(p, before[p], after[p]) for p in wanted])
+    return {"schema": SCHEMA, "op": "infer", "version": ops.VERSION, "base": {"rev": base, "commit": commit},
+            "files": docs, "ops": all_ops}
+
+
+def cmd(args) -> int:
+    doc = run(load_config(args.flake).repo, args.base or "HEAD", args.paths, staged=args.staged)
+    if args.json:
+        emit(doc)
+        return 0
+    for f in doc["files"]:
+        flag = t("ops.infer_exact") if f["exact"] else t("ops.infer_not_exact", reason=f["reason"]["message"])
+        print(f"{f['file']}  [{flag}]")
+        for o in f["ops"]:
+            print(f"  {ops._op_line(o)}")
+    if not doc["files"]:
+        print(t("ops.infer_none", rev=doc["base"]["rev"]))
+    return 0

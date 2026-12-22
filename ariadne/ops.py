@@ -148,6 +148,28 @@ def target_file(target: str) -> str:
             .replace("{set}", names.get("set", "")))
 
 
+_TARGET_OF = (("host", re.compile(r"^hosts/([^/]+)/host\.toml$")), ("user@host", re.compile(r"^users/([^/]+)/on/([^/]+)\.toml$")),
+              ("user", re.compile(r"^users/([^/]+)/user\.toml$")), ("set", re.compile(r"^sets/([^/]+)\.toml$")))
+
+
+def target_of(path: str) -> str | None:
+    """The target whose file is `path` (relative to the flake), the inverse of
+    target_file: `hosts/H/host.toml` → `host:H`, … None when `path` is not a spec file
+    or no target names it (a name `target_file` refuses, a user name with `@`)."""
+    for kind, rx in _TARGET_OF:
+        m = rx.match(path)
+        if not m:
+            continue
+        raw = f"user:{m[1]}@{m[2]}" if kind == "user@host" else f"{kind}:{m[1]}"
+        try:
+            if target_file(canonical_target(raw)) == path:
+                return canonical_target(raw)
+        except AriadneError:
+            pass
+        return None
+    return None
+
+
 def key(op: dict) -> tuple[str, str]:
     """What an op touches: (file, PRIMITIVE.SLOT) for set/unset/add/remove, (file, "use")
     for attach/detach, (file, "off") for off/on."""
@@ -401,6 +423,11 @@ def _commutes_cmd(args) -> int:
 
 
 def _ops_cmd(args) -> int:
+    if args.rev == "infer":
+        from . import infer  # infer imports ops
+        return infer.cmd(args)
+    if args.paths or args.base or args.staged:
+        raise AriadneError("ops_invalid_arguments", t("ops.infer_only"))
     if args.rev == "commutes":
         return _commutes_cmd(args)
     doc = log(load_config(args.flake).repo, args.rev)
@@ -425,6 +452,9 @@ def _ops_cmd(args) -> int:
 
 def register(sub) -> None:
     p = sub.add_parser("ops", help=t("ops.cmd_ops"))
-    p.add_argument("rev", metavar="REV|REV1..REV2|commutes", help=t("ops.opt_rev"))
+    p.add_argument("rev", metavar="REV|REV1..REV2|commutes|infer", help=t("ops.opt_rev"))
+    p.add_argument("paths", nargs="*", metavar="PATH", help=t("ops.opt_paths"))
+    p.add_argument("--base", metavar="REV", help=t("ops.opt_base"))
+    p.add_argument("--staged", action="store_true", help=t("ops.opt_staged"))
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_ops_cmd)

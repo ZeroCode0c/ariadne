@@ -1,7 +1,7 @@
 {
   "_meta": {"name": "English"},
-  "ops.cmd_ops": "the ops recorded in commits (Ariadne-Op trailers), and whether replaying them reproduces each commit; `ops commutes` compares two ops read from stdin",
-  "ops.opt_rev": "a commit, a range REV1..REV2, or the word commutes",
+  "ops.cmd_ops": "the ops recorded in commits (Ariadne-Op trailers), and whether replaying them reproduces each commit; `ops commutes` compares two ops read from stdin; `ops infer` works out the ops of uncommitted changes",
+  "ops.opt_rev": "a commit, a range REV1..REV2, or the word commutes or infer",
   "ops.bad_target": "{target} is not a target (host:NAME, user:NAME, user:NAME@HOST or set:NAME).",
   "ops.bad_value": "The value {value} cannot be written as TOML: {error}",
   "ops.bad_op": "Unknown op {op} (there are: {ops}).",
@@ -22,5 +22,22 @@
   "ops.replayed": "reproduced by its ops",
   "ops.invalid_trailer": "unreadable trailer ({code}): {trailer}",
   "ops.differs": "{path}: replaying the ops does not give the committed file",
-  "ops.none": "No commit with spec changes or ops."
+  "ops.none": "No commit with spec changes or ops.",
+  "ops.opt_paths": "infer: the spec files to look at, relative to the flake (default: every changed one)",
+  "ops.opt_base": "infer: the revision to compare with (default HEAD)",
+  "ops.opt_staged": "infer: read the index instead of the working tree",
+  "ops.infer_only": "PATH, --base and --staged only go with `ops infer`.",
+  "ops.infer_bad_path": "{path} is not a spec file (hosts/H/host.toml, users/U/user.toml, users/U/on/H.toml or sets/S.toml, relative to the flake).",
+  "ops.infer_exact": "exact",
+  "ops.infer_not_exact": "not exact: {reason}",
+  "ops.infer_none": "No spec file changed since {rev}.",
+  "ops.infer_deleted": "{path} was deleted; no op removes a file.",
+  "ops.infer_bad_file": "{path} cannot be read as TOML: {error}",
+  "ops.infer_no_target": "{path} is not the file of any target.",
+  "ops.infer_frame": "{ref} changed; no op edits it.",
+  "ops.infer_shape": "{ref} changed in a shape ops cannot write (not a list of names, a nested table, a value that is not a boolean, number, string or list of them, or a quoted key).",
+  "ops.infer_reorder": "the order of {ref} changed in a way add/remove (or attach/detach, off/on) cannot give.",
+  "ops.infer_cannot_apply": "the inferred ops cannot be applied: {error}",
+  "ops.infer_data": "replaying the inferred ops gives other data (an empty list or table the ops cannot leave, say).",
+  "ops.infer_format": "replaying the inferred ops gives the same data but not the same bytes (comments, spacing or order differ) in {path}."
 }

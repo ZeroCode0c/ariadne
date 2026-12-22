@@ -563,8 +563,8 @@ a range is anything with `..` that `git rev-list` takes, listed oldest first
 
 Text output: one line per commit (short hash, subject, `[manual]` or not), its ops
 one per line. Errors (`--json`: the document of §1): `ops_not_a_repo`,
-`ops_bad_revision`, `ops_git_failed`. A revision named `commutes` is written
-`refs/heads/commutes`.
+`ops_bad_revision`, `ops_git_failed`. A revision named `commutes` or `infer` is written
+`refs/heads/commutes` (`refs/heads/infer`).
 
 **Commutation.** `ops.commutes(a, b)` → `independent` | `same` | `clash`, from each
 op's **key**: `(file, "P.S")` for `set`, `unset`, `add`, `remove`; `(file, "use")`
@@ -602,6 +602,70 @@ Replaying local ops onto another revision with these rules is `spec replay` (§1
 be left out; batch entries are ops) and prints the result, or with `--json`
 `{"schema":2,"op":"commutes","version":1,"result","ops":[a,b],"keys":[[file,key],[file,key]]}`.
 Bad input: `ops_invalid` / `ops_version`, exit 2.
+
+**Inferring ops (`ariadne ops infer [--base REV] [--staged] [PATH…] [--json]`).** Most
+spec changes carry no trailers (edited by hand, by a viewer, or by `spec` without its
+`ops` kept), so `ops REV` calls them manual. `ops infer` works out the ops of a change
+that is not committed yet, and says for each file whether they reproduce it exactly, so
+a tool that commits (nixctl) can put them in trailers. It reads Git and the files only;
+`ops.py`'s file step decides exactness, not a guess.
+
+- **The two sides.** Before: REV's files (`--base`, default `HEAD`; any commit).
+  After: the working tree, or with `--staged` the index (what the next commit gets).
+  Without PATH, every **changed spec file** (§1.6 Files): for the working tree, tracked
+  changes, deletions, intent-to-add files and untracked files Git does not ignore; for
+  the index, what `git diff --cached REV` lists (an intent-to-add file has nothing staged
+  and is not listed). PATH (relative to the flake, repeatable) limits it to those files,
+  changed or not; a PATH that is not a spec file: `ops_bad_path`. The flake may be a
+  subdirectory of the repository. A file's target is the inverse of its file pattern
+  (`hosts/H/host.toml` → `host:H`, `users/U/on/H.toml` → `user:U@H`…); a path no target
+  names (a user name with `@`, a `.` or `..` segment) is `no_target`.
+- **Output** (`--json`), files sorted by path:
+
+```json
+{"schema": 2, "op": "infer", "version": 1, "base": {"rev": "HEAD", "commit": "<sha>"},
+ "files": [{"file": "sets/studio.toml", "ops": [op…], "exact": true, "reason": null},
+           {"file": "hosts/desktop/host.toml", "ops": [op…], "exact": false,
+            "reason": {"code": "format", "message": "…"}}],
+ "ops": [op…]}
+```
+
+  `exact` is true when applying the file's `ops` in order with `ops.apply` (§1.6, the
+  file step of `spec`) to REV's bytes gives the after bytes exactly (absent stays
+  absent); an unchanged file is exact with `ops: []`. The top-level `ops` are those of
+  the exact files only, file after file: a commit of exactly those files with these
+  ops as trailers is `manual: false` for `ops REV`. For a file that is not exact,
+  `ops` are what could be inferred (informative; none for `deleted`, `bad_file`,
+  `no_target`) and `reason` is the first that applies, `{code, message}`:
+
+| `code` | The change |
+|---|---|
+| `deleted` | the file is gone (no op removes a file) |
+| `bad_file` | a side is not UTF-8 TOML |
+| `no_target` | no target has this file |
+| `frame` | a frame key other than `use`/`off` changed (`users`, `description`, `take`, `roles`, `from`…) |
+| `shape` | a change ops cannot write: `use`/`off` not a list of strings, a top-level key that is neither a frame key nor a table, a nested or inline table, a value that is not a boolean, number, string or list of them (a date), a quoted key |
+| `reorder` | a list kept its items in another order, or (`use`/`off`) its new order cannot be reached by appending and removing |
+| `cannot_apply` | an inferred op cannot be applied to REV's file (`ops_cannot_edit`…) |
+| `data` | replaying gives other data: an explicit empty `use = []`/`off = []`, an empty new file |
+| `format` | replaying gives the same data but other bytes: comments, spacing, blank lines, the order of keys or tables, a multi-line list rewritten |
+
+- **How a file's ops are found** (from the data of both sides, `tomllib`): `use` items
+  added → `attach`, removed → `detach`; `off` added → `off`, removed → `on` (these two
+  keys in the order the after file has them; in each list the additions first, so a
+  list never empties on the way). Then each primitive table: first those
+  the after file drops, then the after file's tables in its order, each slot in its
+  order: a value removed → `unset` (after the table's other edits, so the table keeps
+  its place); a list of strings that only gained or lost items, the gained ones at the
+  end in order → `add` each, then `remove` each (items commute where a whole value does
+  not); any other new or changed value → `set` with its canonical literal (a list whose
+  new items are not at the end, or not strings, is set whole; `1` → `1.0` is a change).
+  Items keep their list order; values are compared type for type.
+- Text output: per file, `PATH  [exact]` or `PATH  [not exact: reason]`, then its ops,
+  one per line; with nothing changed, one line saying so. Errors: `ops_not_a_repo`,
+  `ops_bad_revision`, `ops_bad_path`, `ops_git_failed`; PATH, `--base` or `--staged`
+  with `ops REV`: `ops_invalid_arguments`. A revision named `infer` is written
+  `refs/heads/infer`.
 
 ### 1.7 What a change does (`diff`)
 

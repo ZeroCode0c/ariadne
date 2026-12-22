@@ -1,7 +1,7 @@
 {
   "_meta": {"name": "Español"},
-  "ops.cmd_ops": "las operaciones registradas en los commits (trailers Ariadne-Op) y si reproducirlas da cada commit; `ops commutes` compara dos operaciones leídas de stdin",
-  "ops.opt_rev": "un commit, un rango REV1..REV2 o la palabra commutes",
+  "ops.cmd_ops": "las operaciones registradas en los commits (trailers Ariadne-Op) y si reproducirlas da cada commit; `ops commutes` compara dos operaciones leídas de stdin; `ops infer` deduce las operaciones de los cambios sin commit",
+  "ops.opt_rev": "un commit, un rango REV1..REV2 o la palabra commutes o infer",
   "ops.bad_target": "{target} no es un destino (host:NOMBRE, user:NOMBRE, user:NOMBRE@HOST o set:NOMBRE).",
   "ops.bad_value": "El valor {value} no se puede escribir como TOML: {error}",
   "ops.bad_op": "Operación desconocida {op} (existen: {ops}).",
@@ -22,5 +22,22 @@
   "ops.replayed": "lo reproducen sus operaciones",
   "ops.invalid_trailer": "trailer ilegible ({code}): {trailer}",
   "ops.differs": "{path}: reproducir las operaciones no da el archivo del commit",
-  "ops.none": "Ningún commit con cambios de spec ni operaciones."
+  "ops.none": "Ningún commit con cambios de spec ni operaciones.",
+  "ops.opt_paths": "infer: los archivos de especificación a mirar, relativos al flake (por omisión: todos los que cambiaron)",
+  "ops.opt_base": "infer: la revisión con la que comparar (por omisión HEAD)",
+  "ops.opt_staged": "infer: leer el índice en lugar del árbol de trabajo",
+  "ops.infer_only": "PATH, --base y --staged solo van con `ops infer`.",
+  "ops.infer_bad_path": "{path} no es un archivo de especificación (hosts/H/host.toml, users/U/user.toml, users/U/on/H.toml o sets/S.toml, relativo al flake).",
+  "ops.infer_exact": "exacto",
+  "ops.infer_not_exact": "no exacto: {reason}",
+  "ops.infer_none": "Ningún archivo de especificación cambió desde {rev}.",
+  "ops.infer_deleted": "{path} se borró; ninguna operación borra un archivo.",
+  "ops.infer_bad_file": "{path} no se puede leer como TOML: {error}",
+  "ops.infer_no_target": "{path} no es el archivo de ningún destino.",
+  "ops.infer_frame": "{ref} cambió; ninguna operación lo edita.",
+  "ops.infer_shape": "{ref} cambió con una forma que las operaciones no escriben (no es una lista de nombres, es una tabla anidada, un valor que no es booleano, número, texto o lista de ellos, o una clave entre comillas).",
+  "ops.infer_reorder": "el orden de {ref} cambió de una forma que add/remove (ni attach/detach, off/on) no dan.",
+  "ops.infer_cannot_apply": "las operaciones deducidas no se pueden aplicar: {error}",
+  "ops.infer_data": "reproducir las operaciones deducidas da otros datos (una lista o tabla vacía que las operaciones no dejan, por ejemplo).",
+  "ops.infer_format": "reproducir las operaciones deducidas da los mismos datos pero no los mismos bytes (comentarios, espacios u orden) en {path}."
 }

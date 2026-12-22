@@ -110,7 +110,7 @@ ariadne.graph = c.graph [ "desktop" ];
 | `check` | errores y avisos por máquina; sale con 1 si hay algún error |
 | `explain HOST P.S [--user U]` | un valor y cada capa que lo da, la ganadora marcada |
 | `spec OP DESTINO …` | edita la especificación (`set`, `unset`, `add`, `remove`, `attach`, `detach`, `off`, `on`; `spec batch` para varias); enseña el diff y, con `--yes`, lo escribe solo si el flake sigue compilando |
-| `ops REV`, `ops REV1..REV2`, `ops commutes` | las ediciones registradas en los commits, si reproducen cada commit y si dos ediciones conmutan |
+| `ops REV`, `ops REV1..REV2`, `ops commutes`, `ops infer` | las ediciones registradas en los commits, si reproducen cada commit, si dos ediciones conmutan y las ediciones de los cambios sin commit |
 | `diff REV1 [REV2]`, `diff --graphs A B` | qué le hace un cambio a cada máquina y usuario: nodos encendidos y apagados, valores con la capa de cada lado, roles, errores nuevos y arreglados |
 | `commands` | los subcomandos y las rutas de caché, para los front ends que envuelven Ariadne |
 

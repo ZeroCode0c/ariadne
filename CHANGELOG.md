@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `ariadne ops infer [--base REV] [--staged] [PATH…] [--json]` (SPEC §1.6): the ops of
+  uncommitted spec changes (working tree, or the index with `--staged`; untracked,
+  intent-to-add and deleted files included), per file `exact` when replaying them with
+  `ops.apply` gives the same bytes, else a `reason` (`format`, `reorder`, `frame`,
+  `shape`, `data`, `deleted`…); the top-level `ops` are the exact files' ones, ready
+  as trailers. `ops.target_of(path)`, the inverse of `target_file`.
 - `ariadne spec replay --onto REV [--yes] [--expect PATH=SHA256…] [--json]` (SPEC §1.9):
   local ops (stdin `{"local": [...], "upstream": [...]}`) applied idempotently, in order,
   to REV's files in a temporary worktree; each is `applied`, `already`, `clash`

@@ -536,3 +536,29 @@ lo que escribe otra lectura (`role_chain`). El grafo dice quién tiene cada rol,
 conjunto y por máquina, y cada valor leído de un rol registra el rol y las máquinas
 de que salió, así que `explain` lo muestra y el atlas puede dibujar estas aristas
 entre máquinas como un tipo propio, distinto de las aristas de uso.
+
+## 14. Qué hace un cambio
+
+Aplicar cambios de otro (lo que llega de otra máquina, una rama) es donde la memoria
+fallaba: una línea en un conjunto parece inofensiva y quita un programa de tres
+máquinas, o mueve un servidor. El grafo ya dice de qué está hecha cada máquina;
+comparar dos grafos dice qué les hace un cambio, antes de aplicarlo.
+
+- **Comparar grafos, no archivos.** Un diff de los archivos de especificación enseña
+  líneas; el grafo enseña consecuencias (un nodo al que ya no se llega, un valor que
+  decide otra capa, un rol que se mueve, un error que aparece). Por eso `ariadne diff`
+  recibe dos documentos de grafo y es una función pura de ellos (SPEC §1.6): se prueba
+  sin Nix y lo puede usar cualquier herramienta que tenga los dos.
+- **Por destino, y luego agrupado.** Cada máquina y cada usuario en ella es un
+  destino, porque es lo que se construye. El texto resume por lo que cambia («quita
+  ghostty en desktop y laptop») antes de los detalles, porque la primera pregunta es a
+  quién afecta.
+- **El porqué, a cada lado.** Un nodo que se apaga viene con el camino que llegaba a
+  él y el archivo que ahora lo corta; un valor, con la capa que lo decidía antes y la
+  que lo decide después (§5), así que la respuesta a «por qué cambió» está en la
+  salida y no en otro `explain`.
+- **Simétrico por construcción.** Intercambiar los dos grafos intercambia cada par y
+  nada más, lo que las pruebas comprueban con cambios al azar; una asimetría querría
+  decir que el diff cuenta solo un lado.
+- Comparar dos revisiones sin escribir los grafos a mano evalúa cada una en un
+  worktree temporal, con una caché por commit y lock (CONTRACT §4).

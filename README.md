@@ -8,7 +8,7 @@ You write general modules (*primitives*) once, and say per machine, per user and
 named *sets* which ones are on and with which values (spec files in TOML, Nix or both). Ariadne checks
 the spec when the flake evaluates, turns it into NixOS and Home Manager modules, and
 publishes a graph of what each machine is made of and why. The `ariadne` CLI shows that
-graph (`graph`, `check`, `explain`) and edits the spec behind it (`spec`), keeping an
+graph (`graph`, `check`, `explain`), compares two of them (`diff`) and edits the spec behind it (`spec`), keeping an
 edit only if the flake still compiles.
 
 **Status: experimental.** The interfaces may change. Contract: [docs/SPEC.md](docs/SPEC.md);

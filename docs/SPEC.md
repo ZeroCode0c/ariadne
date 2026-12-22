@@ -201,6 +201,7 @@ user brings through their own `use`, even when the host brings them too.
 | `graph --sets` | each set: description, includes, values, where it is used | `{"schema":2,"sets","used_by":{set:[{"host","user","via","attached_in"}]}}` |
 | `check` | per machine: ok / errors / warnings; exit 1 if any error | `{"schema":2,"ok","hosts":{H:{"ok","errors","warnings"}}}` |
 | `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓ | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
+| `diff --graphs A B [--host H]` | what changes from A to B, summary first (§1.6) | the diff document (§1.6) |
 
 A user-scope slot needs `--user` unless the machine hosts exactly one user.
 
@@ -282,6 +283,83 @@ old data with exactly that change (an empty table counts as absent), otherwise
 `TomlEditError` and nothing is written (`graph_cannot_edit`). That check is what
 protects files the line scanner misreads (dotted keys, inline tables, a
 `[table]`-looking line inside a multi-line string).
+
+### 1.6 What a change does (`diff`)
+
+`ariadne diff --graphs BEFORE AFTER [--host H] [--json]` compares two graph documents
+(§1.2, each read and checked like an evaluated one: unreadable file `diff_unreadable`,
+wrong shape or schema `graph_invalid`) and says what changes **per destination**,
+each host and each `user@host`, and at the top level. It never evaluates or writes
+anything, and exits 0 whether or not something changes. `--host H` keeps only `H` and
+its users (`graph_unknown_host` if neither document has it); the top level is always
+whole. The diff is a pure function of the two documents (`ariadne/diff.py`, `diff(before,
+after, host=None)`), so a tool that already holds both graphs (nixctl, before applying
+changes it received) gets the same answer. Comparing two revisions of a flake without
+writing the graphs by hand (`ariadne diff REV1 REV2`) is not in the contract yet
+([CONTRACT.md](CONTRACT.md) §4).
+
+[diff.schema.json](diff.schema.json) is its JSON Schema (closed, like the graph's):
+
+```json
+{
+  "schema": 2, "host": null, "empty": false,
+  "destinations": {"added": ["server", "alice@server"], "removed": []},
+  "catalog": {"added": [{"name": "ghostty", "kind": "program"}], "removed": []},
+  "sets": {"added": [], "removed": ["old"],
+           "changed": [{"set": "studio", "use": {"added": ["ghostty"], "removed": []},
+                        "off": {"added": [], "removed": []}, "roles": {"added": [], "removed": []}}]},
+  "roles": [{"set": "watch", "role": "server", "added": ["desktop"], "removed": ["laptop"]}],
+  "legacy_debt": {"from": 14, "to": 9, "nodes": [{"node": "desktop-local", "from": 14, "to": 9}]},
+  "changes": [{
+    "target": "alice@desktop", "host": "desktop", "user": "alice",
+    "on": [], "off": [{"node": "tui", "kind": "primitive", "via": ["studio", "base", "tui"],
+                       "file": "hosts/desktop/host.toml", "cut_by": ["sets/base.toml"]}],
+    "values": [{"slot": "tui.theme", "from": "dark", "to": "light",
+                "before": [{"level": 0, "kind": "default", "file": null}],
+                "after": [{"level": 2, "kind": "nix", "file": "spec.nix", "attr": "users.alice.tui.theme", "line": 7}]}],
+    "roles": {"gained": [], "lost": []},
+    "errors": {"new": [], "fixed": []}, "warnings": {"new": [], "fixed": []},
+    "legacy_debt": null
+  }]
+}
+```
+
+- `schema` is the graph's number (the CLI's own documents carry it, §1.2). `empty`:
+  nothing below changes. `host`: the `--host` given, or null.
+- `changes`: one entry per destination that exists in both documents and changes,
+  sorted by host, the host before its users, users by name. `target` is `H` or `U@H`.
+- `on` / `off`: nodes in `active` (§1.2) after and not before / before and not after,
+  sorted by name. `via` and `file` are the path that now reaches the node (`on`) or
+  that reached it (`off`), from the `tree` of the side that has it; `cut_by` the files
+  whose `off` stops a path to it on the other side (an `off` node: what cuts it now;
+  an `on` node: what cut it before), sorted. A node turned on or off does not also
+  list its values: only slots both sides resolve are compared.
+- `values`: each `primitive.slot` whose value (or whether it is defined: an undefined
+  value reads as null) differs, sorted by slot. `before` / `after` are the winning
+  layers on each side (one, or every adding layer of a `union` slot), each `{level,
+  kind, file}` with `file` the source's `path` (null for a default) and, when the
+  source carries them, `attr`, `line`, `set`, `role`.
+- `roles` (per destination, hosts only): `{set, role}` the host holds now and did not
+  (`gained`) or no longer holds (`lost`). `errors` / `warnings` (hosts only; a user's
+  errors are their host's): `new` and `fixed`, compared as multisets by `(code, file,
+  message)`, so the same error twice counts twice. `legacy_debt`: `{from, to}`, the
+  debt of the legacy nodes on there, or null when it does not change.
+- Top level: `destinations` added and removed (hosts and `user@host`, in the order of
+  `changes`); `catalog` entries added and removed (`{name, kind}`, by name); `sets`
+  added, removed and `changed` (what moved in their `use`, `off` and declared `roles`);
+  `roles` (from the top-level `roles`): each `{set, role}` whose holders change, with
+  the hosts `added` and `removed`; `legacy_debt`: the sum of the catalog's legacy debt
+  and each legacy node whose debt moves, or null.
+- **Properties** (`tests/test_diff.py`): a document against itself is empty; swapping
+  the arguments swaps every pair (`on`/`off`, `from`/`to`, `before`/`after`,
+  `gained`/`lost`, `new`/`fixed`, `added`/`removed`) and nothing else; the order of
+  any list in the inputs does not change the output; the inputs are not modified.
+
+Without `--json` the text starts with a summary grouped by what changes, one line per
+node, slot or role with every destination it touches ("removes ghostty on desktop and
+laptop"), then the details per destination (`+` on, `-` off, `~` a value with the
+source on each side, `!` a new error, `✓` a fixed one), then sets, role holders and
+legacy debt. Messages: `ariadne/i18n/<lang>/diff.json`.
 
 ## 2. Configuration compiler (`nix/compiler`)
 

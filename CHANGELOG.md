@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `ariadne diff --graphs BEFORE AFTER [--host H] [--json]`: what a change does per
+  machine and user (nodes on and off with their path, values with the layer on each
+  side, roles, new and fixed errors, legacy debt) and to the catalog and sets, with a
+  summary first; `docs/diff.schema.json`.
 - The configuration compiler (`lib.compiler`) and the graph CLI (`ariadne graph`,
   `check`, `explain`, `spec`, `spec batch`), split out of nixctl with their history.
 - A watchable graph cache at `$XDG_CACHE_HOME/ariadne/graph.json`.

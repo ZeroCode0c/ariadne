@@ -1,0 +1,481 @@
+# Design of the configuration graph
+
+**English** · [Español](DESIGN.es.md)
+
+This document explains **why** the configuration graph is the way it is. The
+[SPEC](SPEC.md) (§1 and §2) says what each command and each file does; this is the
+philosophy every change must follow. If you are going to touch the compiler, add a
+primitive, create a set or draw the atlas, read all of it first. If something you
+want to do contradicts this document, either the change is badly framed or this
+document needs revising first; do not solve it with a quiet exception.
+
+The end (§10) says which parts are implemented and which are not. §11 to §13
+describe designs that are being implemented now.
+
+---
+
+## 1. The problem
+
+A NixOS configuration for several machines grows by accretion. Each new tool is
+spread over several files (the package here, its alias in the shell configuration,
+its group in the user's), the differences between machines are written as
+`if host == "…"` inside modules that should be general, and the only way to know
+what a machine has and why is to remember it.
+
+What we want is to be able to **see** the configuration as a graph, at whatever
+depth is needed (machines, ecosystems, tools, the immediate configuration of a
+tool), and to **edit** it from there: connect an ecosystem to a machine, switch
+off one specific piece on a single machine, copy a whole configuration to another
+machine, or group machines. And we want a compiler that prevents breaking the
+abstractions, so that nothing depends on the memory of whoever writes the code.
+
+Two ideas hold up everything else:
+
+1. **Visual order comes from structural order.** If the pieces of the system are
+   classified well, the view comes out ordered by itself. Disorder is not fixed by
+   drawing it nicely.
+2. **An ecosystem is not a piece.** Docker is not one thing: it is a service, a
+   terminal interface, some aliases and a permission. Treating an ecosystem as a
+   primitive is the main source of disorder.
+
+## 2. Two axes: what a piece is and what it is for
+
+Every piece of configuration has a **kind**, rigid and unique, that says what it
+*is*. It can also **belong** to any number of sets, which say what it is *for*.
+These are independent axes and they never mix.
+
+### 2.1 Kinds of primitive
+
+| Kind | What it is | Examples |
+|---|---|---|
+| **Fact** | Something true of the machine, not a preference | disks, GPU, Wi-Fi interface, `stateVersion` |
+| **Policy** | System-wide behaviour with no tool of its own | locale, zram, Nix GC, firewall |
+| **Package** | A binary that is available, and nothing more | `jq`, `ripgrep` |
+| **Program** | A tool with its configuration | git, yazi, tmux, lazydocker |
+| **Service** | A process that runs by itself, with state and maybe ports or secrets | the docker engine, mpd, jellyfin |
+| **Fragment** | What one primitive contributes *inside another* | lazydocker's aliases in zsh, a language in Neovim |
+| **Effect** | A script that changes state outside the store on activation | create `~/projects`, seed a theme cache |
+| **Setting** | A typed value that is not yes/no | graphics profile, keyboard layout, kernel |
+
+**Rule:** a primitive has **exactly one kind**. If describing something takes two
+kinds ("it is a service and it also ships a TUI"), it is two primitives and,
+probably, a set that groups them.
+
+What looks like a kind and is not one is an **attribute** of a primitive: its
+origin (nixpkgs, overlay, its own input), how it is configured (Nix, dotfiles,
+mixed), its scope (system, user) or its role in a relationship between machines
+(server, client).
+
+### 2.2 Fragments and effects hang from their origin
+
+A fragment is not switched on or off by itself: **its origin drags it along**.
+lazydocker's aliases exist because lazydocker is there; if lazydocker is switched
+off, its aliases disappear with it, without anyone having to remember to remove
+them from the zsh configuration. That is why a fragment is declared **next to its
+origin** and not in the target file. The target (zsh) does not know who its pieces
+come from.
+
+The same holds for effects: they belong to their owner.
+
+In the graph, a fragment is a child node of its origin, with an edge to its
+target. It can be switched off separately (lazydocker yes, its aliases no), but it
+can never be switched on without its origin.
+
+### 2.3 Sets
+
+A **set** is a named node that contains primitives and other sets. It has no kind,
+because it is heterogeneous by nature. It has two uses, which are the same
+mechanism:
+
+- **Ecosystem:** what serves one purpose (docker, python, music).
+- **Machine role:** what is given to several machines ("dev", "full desktop").
+  This is how machines are grouped: a role is a set put on all of them.
+
+A set is independent of machines and users: whoever wants it puts it on. The case
+that motivated this is a set like `bob`, holding what one person needs, where that
+person is neither a machine nor a user account of the system: the machine where
+they work puts it on.
+
+## 3. The general and the specific
+
+Every primitive is split into two sides that never touch:
+
+- **The general side** lives in the primitive's directory: its interface (the
+  *slots*, fields the primitive does not decide) and its implementation, written
+  only in terms of those slots.
+- **The specific side** lives outside, as data: which machine or which user uses
+  it, and with which values.
+
+**A general module never knows who it is built for.** It does not receive the
+machine's name or the user's, and it cannot ask for them. Whatever depends on who
+uses it is a slot, and the specific side sets the value. This is not a style
+recommendation: the compiler removes those arguments and rejects a module that asks
+for them (§8).
+
+### 3.1 Who decides what: scopes
+
+Each slot declares who decides it:
+
+| Scope | Decided by | Where it is written | Example |
+|---|---|---|---|
+| `host` | the machine | `hosts/<H>/host.toml` | that the docker engine runs |
+| `user` | the user, on any machine | `users/<U>/user.toml` | their git identity |
+| `user@host` | the user, on one specific machine | `users/<U>/on/<H>.toml` | their music folder on desktop |
+
+**The user is an abstraction of its own, not a detail of the machine.** What is
+theirs travels with them to any machine that hosts them. The machine says whom it
+hosts and nothing else about them.
+
+## 4. The graph
+
+```
+machine ──uses──▶ set ──contains──▶ set ──contains──▶ primitive ──▶ fragment
+   │                                                     │
+   └──uses──▶ primitive                           slots with values
+user ──uses──▶ …   (the same, with their own edges)
+```
+
+- The **nodes** are sets, primitives and fragments. Each has a name unique in the
+  whole graph: a set and a primitive cannot share a name. That is why the
+  ecosystem is called `docker` and its service `docker-engine`.
+- **Use edges** go from whoever puts something on (a machine, a user, a set) to
+  what it puts on.
+- **A node is one, shared.** Two machines that use `docker` are connected to the
+  same node, not to two copies. Copying a configuration to another machine means
+  connecting that machine to the same set, never duplicating values.
+
+### 4.1 On means reachable
+
+**A primitive is on for whoever uses it if and only if it is reachable from their
+use edges.** There is no separate switch to keep in sync with the graph: being
+connected *is* being on.
+
+For a machine, what is reachable is computed from what its `host.toml` puts on. For
+a user on that machine, from what the machine puts on plus what the user puts on. A
+set that arrives by two paths (a diamond) counts once.
+
+### 4.2 Switching off is cutting a node, at any depth
+
+Whoever uses a set can switch off **any node of its tree, however deep**, without
+touching the set:
+
+```toml
+# hosts/laptop/host.toml
+use = ["dev"]              # dev contains docker, which contains lazydocker
+off = ["lazydocker"]       # on laptop, no lazydocker; the rest of dev, yes
+```
+
+The rule is one of reachability: **the cut node is removed, and everything that was
+reachable only through it is off.** Whatever also arrives by another path that
+passes no cut stays on. Cutting `docker` switches off the engine, lazydocker and
+its aliases; cutting `lazydocker` switches off lazydocker and its aliases and keeps
+the engine; cutting the fragment `lazydocker/aliases` leaves lazydocker without
+aliases.
+
+Since each node appears only once in the tree of whoever uses it, **the name is
+enough to point at it**: no paths are needed. If `lazydocker` arrives through `dev`
+and through `ops`, cutting it switches it off on that machine, wherever it comes
+from. That is what "on this machine I don't want lazydocker" is expected to mean.
+
+A cut lives **in the file of whoever uses the set**, never in the set. The set stays
+the same for everyone else. In the drawing, the machine stays connected to the
+ecosystem; what changes is its edge, which carries a mark of which parts it
+switched off.
+
+A set can also cut inside what it includes (`dev` includes `docker` but without
+`lazydocker`). That changes the set for everyone who uses it, and it is the way to
+say "this role never carries that piece".
+
+Disconnecting and switching off are different operations:
+
+- **Disconnecting** removes the edge (`use`): the machine no longer has the whole
+  ecosystem, and nothing of it appears in its view.
+- **Switching off** cuts a node (`off`): the machine stays in the ecosystem and you
+  can see which part it rejected.
+
+### 4.3 Cutting without breaking
+
+Switching a node off never breaks the build silently. If another node that stays
+on needs it (a fragment without its origin, a primitive that requires another),
+that is an error saying who needs it and what the options are: cut the one that
+needs it too, or do not cut.
+
+Scope also limits cuts. A user can switch off the user-level things the machine
+gives them (their TUI, their aliases), but not a machine service: that is the
+machine's decision.
+
+The exact rule works by **halves**: the machine switches system halves on and off;
+each user, user halves. A primitive with both (for example `packages`) can be
+brought or cut by a user, and that only affects their user half; the system half is
+still decided by the machine. Something with no user half (a service) cannot be
+touched by the user.
+
+The other way round, the machine does rule over what its users bring: an `off` in
+the machine's file also cuts what its users bring ("on this machine there is no
+ncmpcpp, whoever brings it").
+
+### 4.4 What a set asks for outside the scope of whoever puts it on
+
+A user can put on a set that contains a machine service (something with no user
+half). The user does not decide the machine, so that switches nothing on: it is a
+**requirement**. If the machine lacks that service, the build fails saying "your
+set needs docker-engine and this machine does not have it; put it on the machine or
+put the set on the machine". A system service is never switched on because a user
+asked for it.
+
+## 5. Values: the nearest decides
+
+Slots take their value in layers. **The rule is that whoever is nearest to the user
+of the slot decides:**
+
+1. The primitive's default is the farthest.
+2. A set decides over what it includes: if `dev` sets a value that `docker` also
+   sets, `dev` wins.
+3. The own file of whoever uses it decides over all its sets.
+4. For a user, their file for one specific machine decides over their general file.
+
+If two sets that do not contain each other give different values to the same slot,
+that is a **conflict**. Neither wins by list order: it is an error, and anything
+nearer to both settles it (a set that includes both, or the own file).
+
+Lists declared as a sum (`merge = "union"`) have no conflicts: each layer adds its
+items. That way several sets can hang packages on the same list without stepping
+on each other.
+
+An own file changing a value from a set is neither an error nor a warning: it is a
+legitimate decision of that machine, and it is recorded as a **deviation** (§6) so
+that it can be seen.
+
+## 6. The uniform is invisible, the different is visible
+
+The graph has to stay readable with many machines. That is why difference is the
+only thing drawn:
+
+- If every machine that uses `docker` uses it the same way, the atlas shows only
+  the edges: there is nothing to look at.
+- If a machine cuts a node or changes a value, its edge carries the mark, and the
+  affected node appears off or different **only in that machine's view**.
+
+The compiler computes those **deviations** (per set: who uses it and, per node, who
+cuts it or changes its values), and **suggestions** come out of them:
+
+- If **every** machine that uses a set cuts the same node, that node does not
+  belong in the set: the suggestion is to remove it from the set.
+- If every machine that uses a set gives a slot the same value, that value belongs
+  to the set: the suggestion is to move it there.
+- If nobody uses a set, it says so.
+
+These are suggestions, not errors: the user decides whether to refactor. But the
+system tends to tidy itself, because every redundancy becomes visible.
+
+## 7. Collapse levels
+
+You see at whatever depth you need, and every level can be folded:
+
+```
+machines → sets → included sets → primitives → fragments and slots → NixOS options / dotfiles
+```
+
+Sometimes you want to see a whole ecosystem, sometimes one tool of the ecosystem,
+sometimes the immediate configuration of that tool. It is the same graph at
+different depths. The atlas only draws: it reads the graph the compiler publishes
+(`ariadne graph --json`) and edits through `ariadne spec`, which compiles again and
+undoes the change if it breaks something. It never writes files on its own and
+never decides values.
+
+Atlas operations and what they do to the files:
+
+| In the atlas | In the files |
+|---|---|
+| Connect a machine to an ecosystem | adds the set to `use` in `host.toml` |
+| Disconnect it | removes it from `use` |
+| Switch a node off on a machine | adds the node to `off` in `host.toml` |
+| Switch a node off for a user | adds the node to `off` in `user.toml` or `on/<H>.toml` |
+| Remove a node from the ecosystem for everyone | removes it from the set (or cuts it inside the set) |
+| Change a value on a machine | writes the slot in `host.toml` (recorded as a deviation) |
+| Group machines | creates a role set and connects it to each one |
+
+## 8. The compiler: so that memory is not needed
+
+Every rule in this document is checked by the compiler; none depends on someone
+remembering it. The checks come in three layers, from strongest to weakest:
+
+1. **By construction.** What a module does not receive, it cannot use: the halves
+   of a primitive receive only the module system's own arguments (`config`,
+   `options`, `lib`, `pkgs`, `modulesPath`, `utils`) and the `inputs` the instance
+   chooses to give them; never the machine, the user, `osConfig` or any other
+   `specialArg`. The machine's name exists as data (`<ns>.host.name`, to display it
+   or name something), and the analysis prevents code from comparing it with a
+   concrete name. Slot values are read-only options with a single writer, the
+   compiler; any other module that writes them does not compile, not even with
+   `mkForce`.
+2. **By types.** Each spec file is validated against the declared slots: unknown
+   primitive or node, wrong type, wrong scope (saying which file it goes in),
+   conflict, cycle, unmet requirement, a cut that breaks a dependency. **All errors
+   are reported together**, each with its file and the way to fix it.
+3. **By analysis.** What Nix cannot prevent is searched for in the code: no file of
+   a primitive names a machine or a user in its code (comments do not count), nor
+   holds absolute paths under `/home/` (a repository path such as `modules/home/…`
+   is not one).
+
+And a **conformance** check over the whole repository, not only over what has
+already been migrated: every module is part of a primitive or appears in an
+explicit list of pending modules with its intended kind. Modules that still branch
+per machine are known, recorded debt; the debt is shown and **can only go down**. A
+new module that is not classified, or that branches per machine, is an error.
+
+One vocabulary: files and declarations always use the same English names (`use`,
+`off`, `slots`, `scope`…). Translating configuration files only duplicates what the
+compiler has to understand. Only messages are translated.
+
+## 9. How to decide where something goes
+
+Faced with a new piece, in this order:
+
+1. **Is it true of the machine, not a preference?** It is a fact, in that machine's
+   `host.toml`.
+2. **Is it a binary with no configuration?** A package: an entry in a package list
+   (the machine's, the user's or a set's).
+3. **Is it a tool that gets configured?** A program. **Does it run by itself, with
+   state?** A service. **Is it a value to choose?** A setting. **Is it general
+   behaviour with no tool?** A policy. Each is a primitive of its own.
+4. **Is it something one tool puts into another** (an alias in zsh, a language in
+   Neovim, a user group)? A fragment, declared next to its origin.
+5. **Is it a script that touches state outside the store?** An effect, of its
+   owner.
+6. **Are they several pieces that go together for one purpose or role?** A set.
+   Never a bigger primitive.
+7. **Does it depend on who uses it?** It is a slot of the primitive, with the scope
+   of whoever decides it. Never an `if` inside the module.
+
+Mistakes this design exists to prevent:
+
+- A primitive that mixes kinds. An early docker primitive put the service,
+  lazydocker and the aliases into one, and that is why the TUI alone could not be
+  switched off.
+- An `if host == "…"` inside a general module.
+- Copying values between machines instead of putting on the same set.
+- Declaring a fragment in the target file (the alias in `zsh.nix`) instead of next
+  to its origin.
+- Putting on the machine what belongs to the user, or the other way round.
+- Solving an odd case with an exception in the compiler instead of revising this
+  document.
+
+## 10. Status
+
+Implemented (SPEC §2): everything in §2 to §8, except what is listed below.
+Primitives with slots and scopes; owned nodes (fragments and effects) hanging from
+their origin; `use` and `off` on machines, users and sets, with on-by-reachability
+and cuts at any depth; dependencies (`needs`); requirements; "the nearest decides",
+with deviations instead of warnings; suggestions (a node everyone cuts, an unused
+set); halves that do not see the machine or the user; read-only options; the name
+check; conformance of the whole repository with recorded debt; the published graph
+and `ariadne graph|check|explain|spec` (and `nixctl`, which wraps it), with
+`spec off|on` to cut and undo.
+
+Being implemented (proposed designs, §11 to §13; the SPEC is authoritative once
+each lands):
+
+1. **Spec sources** (§11): Nix as a source of spec values, merged with the TOML
+   files at the same level.
+2. **`legacy`** (§12): an existing per-machine module brought into the graph as a
+   listed, counted node, so that a configuration can be adopted before it is
+   migrated.
+3. **Roles between machines** (§13): roles inside sets (server and client), and
+   slots that read their value from the machine that takes a role.
+
+Pending:
+
+1. **The atlas** (§7): a viewer that reads the graph and edits with `ariadne spec`.
+2. The suggestion to move a value everyone repeats into the set (§6).
+3. **Migrating** what is left on the pending list, starting with the highest debt.
+
+## 11. Spec sources: Nix and TOML
+
+> **Proposed — being implemented; the SPEC is authoritative once it lands.**
+
+The spec files are TOML because TOML is data: the CLI and the atlas can read it,
+edit it while keeping comments, and check the edit (SPEC §1.5). But some values
+are easier to write in Nix (a value computed from another, a list shared with code
+that already exists in the flake), and a flake that already keeps its per-machine
+data in Nix should not have to rewrite it to adopt Ariadne.
+
+So the compiler also accepts a `spec` argument: a Nix attrset (or a file returning
+one) with **the same tree as the files**, `hosts.<H>`, `users.<U>` (with `on.<H>`)
+and `sets.<S>`, and the same frame keys. There is one vocabulary in both sources,
+so nothing new has to be learned and every rule of §4 and §5 applies unchanged.
+
+A Nix entry and its TOML file are **the same level**, not two layers. If Nix were a
+layer above or below TOML, the order would become a hidden rule about which one
+"wins", and moving a value from one source to the other would change its meaning.
+Instead they are joined: lists of names (`use`, `off`, `users`) and `union` slots
+add up, and a `single` slot that both give with different values is an error
+(`source_conflict`), the same way two sets that disagree are a conflict (§5).
+Neither wins by position.
+
+Every value keeps its source (the file, or the Nix attribute), so `explain` can
+still say where it came from. The CLI edits only TOML: Nix is code, and rewriting
+it safely is not possible in general. An edit to a value that comes from Nix is
+refused, pointing at the attribute to change by hand.
+
+## 12. `legacy`: adopting before migrating
+
+> **Proposed — being implemented; the SPEC is authoritative once it lands.**
+
+A flake that adopts Ariadne usually has a body of modules that branch per machine,
+read `specialArgs` and break every rule of §3. Migrating all of it before anything
+works is not realistic, and leaving it outside the compiler makes it invisible: the
+graph would describe only part of each machine, and the part it hides is the one
+that most needs attention.
+
+A **`legacy`** primitive wraps such existing modules (for example a machine's
+`hosts/desktop/config.nix`). It is mounted **without** the visibility rules of §8,
+because that is exactly what it cannot satisfy yet, but in exchange it is:
+
+- **listed**: its files appear in the graph, in the catalog, with `kind: legacy`;
+- **counted**: its debt adds to conformance (§8), so it can only go down;
+- **bounded**: it declares `legacyOf`, the machines it may be used on. A legacy node
+  is per machine on purpose: it is the machine-specific code that has not yet been
+  split into general primitives and slots, and it must not spread to other machines
+  as if it were general.
+
+It has no slots and owns no nodes (error `legacy_shape`): it is not an interface,
+only a container for what has not been designed yet. It is a kind on its own so that
+a reader of the graph always knows which parts follow the rules and which do not.
+The goal of each legacy node is to disappear.
+
+This also covers the case §10 used to leave out, configuration local to a single
+machine: until it becomes general primitives, it is a legacy node bound to that
+machine.
+
+## 13. Roles between machines
+
+> **Proposed — being implemented; the SPEC is authoritative once it lands.**
+
+Some configuration is a relationship, not a property of one machine: a syncplay
+server and its clients, an NFS server and the machines that mount it, a cache and
+the machines that pull from it. The client needs the server's address; the server
+may need to know its clients. Written by hand, the server's name is copied into
+every client, which is the copying of values §4 forbids, and the edge between the
+machines exists only in someone's memory.
+
+A relationship belongs to an ecosystem, so it lives **inside the set**: a set
+declares **roles** (`[roles.server]`, `[roles.client]`), each with what it uses and
+the values it gives, like any set table. A machine that uses the set says which role
+it takes (`take = { media = "server" }` in its `host.toml`); one that uses the set without taking a
+role gets only the common part. A role is still a set: nothing new about
+reachability, cuts or "the nearest decides".
+
+Values that come from the other side are declared, not written: a slot can say
+`fromRole`, "my value is that slot on the machine that takes the server role in the
+same set" (or that machine's name). The compiler reads it from there, so the
+client's file never names the server, and renaming or replacing the server changes
+every client at once. The layer records the role it came from, so `explain` shows
+it.
+
+The errors are the ones memory used to hide: a role someone reads and no machine
+takes (`role_missing`), and two machines taking a role declared single
+(`role_ambiguous`; a role declared `many` allows several). NixOS gets read-only
+`<namespace>.roles.<set>.<role>`, the list of machines in each role, and the graph
+gains the roles, so the atlas can draw these edges between machines as a kind of
+edge of its own, distinct from use edges.

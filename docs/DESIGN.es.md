@@ -1,5 +1,7 @@
 # Diseño del grafo de configuración
 
+[English](DESIGN.md) · **Español** — la versión en inglés incluye además los diseños en curso (§11–§13).
+
 Este documento explica **por qué** el grafo de configuración es como es. La SPEC
 (§1 y §2) dice qué hace cada comando y cada archivo; aquí está la filosofía que
 debe seguir cualquier cambio. Si vas a tocar el compilador, añadir una primitiva,

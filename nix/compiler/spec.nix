@@ -18,8 +18,12 @@ in
         lib.optional (data ? ${k} && !(isNameList data.${k})) (e "type" (M "compiler.not_a_name_list" { inherit file; key = k; }))
         ++ map (n: e "unknown" (M "compiler.unknown_node" { inherit file; key = k; name = n; known = names (attrNames nodes); }))
           (filter (n: !(nodes ? ${n})) (nameList (data.${k} or null)));
+      # A node a primitive owns comes only with its origin (DESIGN §2.2): `use` may not
+      # name it (`off` may).
+      owned = filter (n: (nodes.${n}.node or null) == "owned") (nameList (data.use or null));
+      ownedInUse = map (n: e "owned_in_use" (M "compiler.owned_in_use" { inherit file; name = n; kind = nodes.${n}.kind; origin = nodes.${n}.origin; })) owned;
       frame =
-        listKey "use" ++ listKey "off"
+        listKey "use" ++ ownedInUse ++ listKey "off"
         ++ lib.optional (kind == "set" && data ? description && !(isString data.description))
           (e "type" (M "compiler.description_not_text" { inherit file; key = "description"; }));
       ofPrimitive = np: vals:
@@ -53,7 +57,7 @@ in
     in {
       errors = frame ++ concatMap (x: x.errors) perPrimitive;
       values = lib.foldl' (a: x: a // x.values) { } perPrimitive;
-      use = filter (n: nodes ? ${n}) (nameList (data.use or null));
+      use = filter (n: nodes ? ${n} && !(elem n owned)) (nameList (data.use or null));
       off = filter (n: nodes ? ${n}) (nameList (data.off or null));
     };
   # Set files, checked even when nobody uses them.

@@ -8,8 +8,9 @@ for work in progress: [CONTRACT.md](CONTRACT.md).
 
 **Compatibility with nixctl**, where this started: `nixctl.lib.compiler` re-exports
 `lib.compiler` with `namespace` defaulting to `"nixctl"` (and a deprecation warning),
-the CLI also reads a flake's `nixctl.graph`, and `nixctl graph|check|explain|spec` call
-this CLI with the same JSON. nixctl records `spec` edits in commits as ops (§1.6).
+the CLI also reads a flake's `nixctl.graph`, and nixctl forwards every command this CLI
+lists (`ariadne commands`, §1.8) to it unchanged, with the same JSON. nixctl records
+`spec` edits in commits as ops (§1.6).
 
 ## 1. Configuration graph (the `ariadne` CLI)
 
@@ -211,6 +212,7 @@ user brings through their own `use`, even when the host brings them too.
 | `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓ | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
 | `diff --graphs A B [--host H]` | what changes from A to B, summary first (§1.7) | the diff document (§1.7) |
 | `diff REV1 [REV2] [--host H]` | the same between two revisions of the flake, or a revision and the working tree (§1.7) | the diff document with `revs` |
+| `commands` | the subcommands, one per line (§1.8) | `{"schema":2,"version","commands","cache"}` |
 
 A user-scope slot needs `--user` unless the machine hosts exactly one user.
 
@@ -688,6 +690,38 @@ node, slot or role with every destination it touches ("removes ghostty on deskto
 laptop"), then the details per destination (`+` on, `-` off, `~` a value with the
 source on each side, `!` a new error, `✓` a fixed one), then sets, role holders and
 legacy debt. Messages: `ariadne/i18n/<lang>/diff.json`.
+
+### 1.8 Commands and delegation (`ariadne commands`)
+
+`ariadne commands [--json]` says what this CLI is, so a front end can hand it
+everything it owns without keeping a list of its own:
+
+```json
+{"schema": 2, "version": "0.1.0",
+ "commands": ["graph", "check", "explain", "spec", "ops", "diff", "commands"],
+ "cache": {"graph": "/…/.cache/ariadne/graph.json", "rev": "/…/.cache/ariadne/rev/2"}}
+```
+
+- `schema`: the contract the listed commands follow, the number of §1.2 (their JSON
+  documents and errors carry it). Within one number a command is never removed and
+  never changes meaning; commands may be added. `version`: the package's version,
+  informative only.
+- `commands`: every subcommand, in the order of the CLI's help, `commands` included.
+  Without `--json`, one per line.
+- `cache`: absolute paths, from `$XDG_CACHE_HOME` as this process sees it: `graph`, the
+  watchable graph cache (§1.1); `rev`, the per-revision cache of `diff` (§1.7). This
+  command creates neither.
+
+**The delegation contract.** A front end that wraps Ariadne (nixctl: `nixctl graph …`)
+asks `ariadne commands --json` (it may keep the answer for as long as the same
+`ariadne` executable is installed) and, for a command in `commands`, runs
+`ariadne [--lang L] --flake PATH <command> <arguments…>` with the user's arguments
+**verbatim**: it does not parse, check or rewrite them, and it passes stdin, stdout,
+stderr and the exit code through unchanged (`--json` documents, errors and exit codes
+are this SPEC's). It refuses a `schema` it does not know, as readers of the graph do
+(§1.2). A command not in the list is not Ariadne's: the front end handles it or says it
+does not exist. Watchers find the graph at `cache.graph` rather than building the path
+themselves.
 
 ## 2. Configuration compiler (`nix/compiler`)
 

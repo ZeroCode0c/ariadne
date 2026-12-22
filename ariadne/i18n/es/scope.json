@@ -1,7 +1,5 @@
 {
-  "_meta": {
-    "name": "Español"
-  },
+  "_meta": {"name": "Español"},
   "scope.graph_wide_effect": {
     "one": "{op} en {target} ({what}) cambia {n} destino: {affects}.",
     "other": "{op} en {target} ({what}) cambia {n} destinos, no solo uno: {affects}."

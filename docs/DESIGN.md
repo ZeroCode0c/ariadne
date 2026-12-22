@@ -629,3 +629,13 @@ offers the edit that would change only one of them.
 - **It warns, it does not forbid.** Changing every machine is sometimes exactly what is
   meant. The warning comes with the diff and `--yes` still writes; the front end (nixctl)
   decides whether to ask.
+
+## 17. One owner per command
+
+nixctl started as the home of everything here and still fronts it: `nixctl graph`,
+`nixctl spec`… A list of "the commands that belong to Ariadne" kept in nixctl would go
+stale with the first command Ariadne adds, and an argument nixctl re-parsed would
+behave differently from the same argument given to `ariadne`. So Ariadne says what it
+owns (`ariadne commands`), and nixctl forwards those commands as they are, arguments,
+output and exit code untouched. Each command has one owner and one behaviour,
+whichever name it is called by.

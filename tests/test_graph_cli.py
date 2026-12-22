@@ -557,3 +557,28 @@ def test_every_source_kind_has_a_text_in_spanish():
         assert "rol server" in graph.source_text(part) and "especificación en Nix (x.nix:1)" in graph.source_text(part)
     finally:
         i18n.set_lang("en")
+
+
+# --- commands: the delegation contract (SPEC §1.8) ----------------------------------
+
+def test_commands_lists_every_subcommand_the_parser_has(capsys):
+    from ariadne.core import SCHEMA, paths
+    code, doc = as_json("commands")
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions if a.dest == "command")
+    assert code == 0 and doc["commands"] == list(sub.choices)
+    assert {"graph", "check", "explain", "spec", "ops", "diff", "commands"} <= set(doc["commands"])
+    assert doc["schema"] == SCHEMA and doc["version"]
+    assert doc["cache"] == {"graph": str(paths(create=False).cache_dir / "graph.json"),
+                            "rev": str(paths(create=False).cache_dir / "rev" / str(SCHEMA))}
+    code, text = ariadne("commands")
+    assert text.splitlines() == doc["commands"]
+
+
+def test_the_spec_example_of_commands_has_every_field():
+    spec = (Path(__file__).resolve().parent.parent / "docs" / "SPEC.md").read_text(encoding="utf-8")
+    block = spec[spec.index("### 1.8"):].split("```json", 1)[1].split("```", 1)[0]
+    example = json.loads(block)
+    _, doc = as_json("commands")
+    assert set(example) == set(doc) and set(example["cache"]) == set(doc["cache"])
+    assert example["commands"] == doc["commands"]

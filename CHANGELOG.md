@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `ariadne commands [--json]`: the subcommands, the contract they follow (`schema`) and
+  the cache paths, so front ends such as nixctl delegate every listed command verbatim
+  without a list of their own (SPEC §1.8).
 - `ariadne diff REV1 [REV2]`: the diff between two revisions of the flake, or a
   revision and the working tree, each evaluated in a temporary worktree and kept in a
   per-revision cache (`$XDG_CACHE_HOME/ariadne/rev/<schema>/<commit>-<lock>.json`);

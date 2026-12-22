@@ -1,4 +1,4 @@
-"""ariadne command line: graph | check | explain | spec | ops | diff (docs/SPEC.md §1).
+"""ariadne command line: graph | check | explain | spec | ops | diff | commands (docs/SPEC.md §1).
 
 Errors are a document on stdout with --json ({"schema": 2, "error": {code, message}})
 and a line on stderr without it; either way the exit code is 2.
@@ -10,7 +10,7 @@ import argparse
 import sys
 
 from . import __version__, diff, graph, i18n, ops
-from .core import SCHEMA, AriadneError, Interrupted, emit, t
+from .core import SCHEMA, AriadneError, Interrupted, emit, paths, t
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -22,7 +22,28 @@ def build_parser() -> argparse.ArgumentParser:
     graph.register(sub)
     ops.register(sub)
     diff.register(sub)
+    c = sub.add_parser("commands", help=t("core.cmd_commands"))
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=_commands_cmd, _commands=sub)
     return parser
+
+
+def commands_doc(sub) -> dict:
+    """What `ariadne commands --json` prints (SPEC §1.8): every subcommand, in the order
+    they are registered, so a front end (nixctl) delegates them without a list of its own."""
+    p = paths(create=False)
+    return {"schema": SCHEMA, "version": __version__, "commands": list(sub.choices),
+            "cache": {"graph": str(p.cache_dir / "graph.json"), "rev": str(p.cache_dir / "rev" / str(SCHEMA))}}
+
+
+def _commands_cmd(args) -> int:
+    doc = commands_doc(args._commands)
+    if args.json:
+        emit(doc)
+    else:
+        for name in doc["commands"]:
+            print(name)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

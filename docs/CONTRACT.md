@@ -32,7 +32,7 @@ parallel never picks the same name or edits the same lines.
 | `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
 | `ariadne/scope.py` | the scope warning `graph_wide_effect` (SPEC §1.4): evaluates the edit and each alternative in a scratch checkout and compares graphs with `diff.py` | `warnings wide_effect message narrowing check_here TreeEvaluator owners` |
 | `ariadne/scope_heuristic.py` | the reachability model that only proposes cuts for the scope warning | `world trees reach active simulate cut_matches catalog_nodes` |
-| `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing; catalogs | — |
+| `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing and `commands` (`commands_doc`, SPEC §1.8); catalogs | — |
 | `ariadne/diff.py` | `diff(before, after, host)` (pure), its text (`render`), the per-revision cache and the `diff` subcommand | `diff is_empty render register graph_of_rev rev_cache_path` |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per area (`-legacy`, `-nix`, `-roles`; the compiler reads all of them) | — |
 | `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json`, `scope.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`; `scope.json`: the scope warning; `i18n.catalog` globs every `*.json`: no registry) | — |
@@ -139,3 +139,12 @@ under `cache_dir/rev/`. Tests (`tests/test_diff.py`, no Nix): a throwaway reposi
 `_graph_at` faked and counted (cache hits, the lock in the key, corrupt entries,
 pruning), and the real `_graph_at` with `graph.load` faked (the worktree is gone after a
 success and after a failing evaluation).
+
+## 6. Commands and front ends
+
+`ariadne commands` (SPEC §1.8) reads the parser's subcommands (`cli.build_parser`), so a
+new subcommand is listed, and therefore delegated by nixctl, as soon as it is
+registered there: that makes it part of the contract, and it needs its SPEC section
+before it ships. Renaming or removing one is a new `schema`. The `cache` paths come from
+`core.paths`; a new cache under `cache_dir` that watchers or front ends should know
+about is added to `cache` (adding a key is compatible).

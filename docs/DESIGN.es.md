@@ -645,3 +645,13 @@ de escribirla, y ofrece la edición que cambiaría solo uno de ellos.
 - **Avisa, no prohíbe.** A veces cambiar todas las máquinas es justo lo que se quiere.
   El aviso viene con el diff y `--yes` sigue escribiendo; el front end (nixctl) decide
   si pregunta.
+
+## 17. Un dueño por orden
+
+nixctl empezó siendo la casa de todo esto y sigue siendo su fachada: `nixctl graph`,
+`nixctl spec`… Una lista en nixctl de «las órdenes que son de Ariadne» se quedaría
+vieja con la primera orden que Ariadne añadiera, y un argumento que nixctl volviera a
+interpretar se comportaría distinto que el mismo argumento dado a `ariadne`. Así que
+Ariadne dice lo que es suyo (`ariadne commands`), y nixctl reenvía esas órdenes tal
+cual, con los argumentos, la salida y el código de salida intactos. Cada orden tiene un
+dueño y un comportamiento, se llame con el nombre que se llame.

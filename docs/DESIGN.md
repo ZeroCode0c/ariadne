@@ -574,3 +574,29 @@ trailers.
   new lines (§1.5 of SPEC), so two independent insertions in one file land in the
   order they ran. That is promised as equal data, not equal text, because the order
   in which two people added things to a list carries no meaning to keep.
+
+## 15. What a change does
+
+Applying someone else's changes (a pull from another machine, a branch) is where
+memory used to fail: a line in a set looks harmless and removes a program from three
+machines, or moves a server. The graph already says what each machine is made of;
+comparing two graphs says what a change does to them, before it is applied.
+
+- **Compare graphs, not files.** A diff of spec files shows lines; the graph shows
+  consequences (a node no longer reached, a value decided by another layer, a role
+  that moved, an error that appears). So `ariadne diff` takes two graph documents and
+  is a pure function of them (SPEC §1.7): testable without Nix, and usable by any tool
+  that holds both.
+- **Per destination, then grouped.** Each machine and each user on it is a
+  destination, because that is what gets built. The text summarises by what changes
+  ("removes ghostty on desktop and laptop") before the details, since the first
+  question is who is affected.
+- **Why, on each side.** A node turned off comes with the path that used to reach it
+  and the file that cuts it now; a value with the layer that decided it before and
+  after (§5), so the answer to "why did this change" is in the output, not in a
+  second `explain`.
+- **Symmetric by construction.** Swapping the two graphs swaps every pair and nothing
+  else, which the tests check on random edits; an asymmetry would mean the diff is
+  telling one side of the story.
+- Comparing two revisions without writing the graphs by hand evaluates each one in a
+  temporary worktree, with a cache per commit and lock (CONTRACT §5).

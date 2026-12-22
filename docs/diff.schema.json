@@ -1,0 +1,533 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/ZeroCode0c/ariadne/blob/main/docs/diff.schema.json",
+  "title": "Ariadne graph diff (SPEC §1.7)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": 2
+    },
+    "host": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "empty": {
+      "type": "boolean"
+    },
+    "destinations": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "$ref": "#/$defs/names"
+        },
+        "removed": {
+          "$ref": "#/$defs/names"
+        }
+      },
+      "required": [
+        "added",
+        "removed"
+      ],
+      "additionalProperties": false
+    },
+    "catalog": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogEntry"
+          }
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/catalogEntry"
+          }
+        }
+      },
+      "required": [
+        "added",
+        "removed"
+      ],
+      "additionalProperties": false
+    },
+    "sets": {
+      "type": "object",
+      "properties": {
+        "added": {
+          "$ref": "#/$defs/names"
+        },
+        "removed": {
+          "$ref": "#/$defs/names"
+        },
+        "changed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "set": {
+                "type": "string"
+              },
+              "use": {
+                "type": "object",
+                "properties": {
+                  "added": {
+                    "$ref": "#/$defs/names"
+                  },
+                  "removed": {
+                    "$ref": "#/$defs/names"
+                  }
+                },
+                "required": [
+                  "added",
+                  "removed"
+                ],
+                "additionalProperties": false
+              },
+              "off": {
+                "type": "object",
+                "properties": {
+                  "added": {
+                    "$ref": "#/$defs/names"
+                  },
+                  "removed": {
+                    "$ref": "#/$defs/names"
+                  }
+                },
+                "required": [
+                  "added",
+                  "removed"
+                ],
+                "additionalProperties": false
+              },
+              "roles": {
+                "type": "object",
+                "properties": {
+                  "added": {
+                    "$ref": "#/$defs/names"
+                  },
+                  "removed": {
+                    "$ref": "#/$defs/names"
+                  }
+                },
+                "required": [
+                  "added",
+                  "removed"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "set",
+              "use",
+              "off",
+              "roles"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "added",
+        "removed",
+        "changed"
+      ],
+      "additionalProperties": false
+    },
+    "roles": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "set": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "added": {
+            "$ref": "#/$defs/names"
+          },
+          "removed": {
+            "$ref": "#/$defs/names"
+          }
+        },
+        "required": [
+          "set",
+          "role",
+          "added",
+          "removed"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "legacy_debt": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "to": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "nodes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "node": {
+                    "type": "string"
+                  },
+                  "from": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "to": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "required": [
+                  "node",
+                  "from",
+                  "to"
+                ],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": [
+            "from",
+            "to",
+            "nodes"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "changes": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/change"
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "host",
+    "empty",
+    "destinations",
+    "catalog",
+    "sets",
+    "roles",
+    "legacy_debt",
+    "changes"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "node": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "via": {
+          "$ref": "#/$defs/names"
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cut_by": {
+          "$ref": "#/$defs/names"
+        }
+      },
+      "required": [
+        "node",
+        "kind",
+        "via",
+        "file",
+        "cut_by"
+      ],
+      "additionalProperties": false
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "level": {
+          "enum": [
+            0,
+            1,
+            2,
+            3
+          ]
+        },
+        "kind": {
+          "enum": [
+            "default",
+            "file",
+            "nix",
+            "set",
+            "role"
+          ]
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attr": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer"
+        },
+        "set": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "level",
+        "kind",
+        "file"
+      ],
+      "additionalProperties": false
+    },
+    "value": {
+      "type": "object",
+      "properties": {
+        "slot": {
+          "type": "string"
+        },
+        "from": {},
+        "to": {},
+        "before": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        },
+        "after": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/source"
+          }
+        }
+      },
+      "required": [
+        "slot",
+        "from",
+        "to",
+        "before",
+        "after"
+      ],
+      "additionalProperties": false
+    },
+    "roleRef": {
+      "type": "object",
+      "properties": {
+        "set": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "set",
+        "role"
+      ],
+      "additionalProperties": false
+    },
+    "issues": {
+      "type": "object",
+      "properties": {
+        "new": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        },
+        "fixed": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/issue"
+          }
+        }
+      },
+      "required": [
+        "new",
+        "fixed"
+      ],
+      "additionalProperties": false
+    },
+    "fromTo": {
+      "type": "object",
+      "properties": {
+        "from": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "to": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string"
+        },
+        "host": {
+          "type": "string"
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "on": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "off": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/node"
+          }
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        "roles": {
+          "type": "object",
+          "properties": {
+            "gained": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/roleRef"
+              }
+            },
+            "lost": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/roleRef"
+              }
+            }
+          },
+          "required": [
+            "gained",
+            "lost"
+          ],
+          "additionalProperties": false
+        },
+        "errors": {
+          "$ref": "#/$defs/issues"
+        },
+        "warnings": {
+          "$ref": "#/$defs/issues"
+        },
+        "legacy_debt": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/fromTo"
+            }
+          ]
+        }
+      },
+      "required": [
+        "target",
+        "host",
+        "user",
+        "on",
+        "off",
+        "values",
+        "roles",
+        "errors",
+        "warnings",
+        "legacy_debt"
+      ],
+      "additionalProperties": false
+    },
+    "catalogEntry": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "kind": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "additionalProperties": false
+    },
+    "issue": {
+      "description": "An error (with its code) or a warning, as the graph has it.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "file",
+        "message"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

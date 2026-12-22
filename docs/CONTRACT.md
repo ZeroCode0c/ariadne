@@ -26,13 +26,15 @@ parallel never picks the same name or edits the same lines.
 | `nix/compiler/tests/graphs.nix` | the fixture graphs (`fixtures`, written by `tools/make-graph-fixture.sh`) and those only read live (`live`) | — |
 | `nix/compiler/tests/repo`, `repo-roles`, `nix-only` | fixture repos: TOML (with a legacy node), roles (TOML plus `spec.nix`), Nix only | — |
 | `docs/graph.schema.json` | the JSON Schema of the graph | — |
+| `docs/diff.schema.json` | the JSON Schema of `ariadne diff --json` (SPEC §1.7) | — |
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
 | `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
 | `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing; catalogs | — |
+| `ariadne/diff.py` | `diff(before, after, host)` (pure), its text (`render`) and the `diff` subcommand | `diff is_empty render register` |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per area (`-legacy`, `-nix`, `-roles`; the compiler reads all of them) | — |
-| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json` | CLI messages | — |
-| `tests/` | pytest: the CLI against `tests/fixtures/graph.json`, the schema (`test_graph_schema.py` with `minischema.py`), i18n | — |
+| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`) | — |
+| `tests/` | pytest: the CLI against `tests/fixtures/graph.json`, the schema (`test_graph_schema.py` with `minischema.py`), i18n, the diff (`test_diff.py`) | — |
 | `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
 
 ## 2. Rules for changes
@@ -110,3 +112,48 @@ REV's spec files (the blob reader `_blobs`), and for each op in order: `already`
 else `applied`. It writes through `spec batch` (one evaluation, undo on new errors),
 so the only new code is the classification; it never commits, and its result lists
 each op with its class and the `ops` to put in the commit nixctl makes.
+
+## 5. Planned: `ariadne diff REV1 [REV2]`
+
+What is built today is `diff --graphs A B` (SPEC §1.7): pure, on two documents. The
+step after it compares two revisions of the flake, so nixctl can show what received
+changes do before applying them. Nothing below is in SPEC yet; it goes there with the
+code. It needs the temporary-worktree evaluation that `graph.py` is gaining for
+`--base REV`, and nothing else from outside `diff.py`.
+
+1. **Arguments.** `ariadne diff REV1 [REV2] [--host H] [--json]`: positional `revs`
+   (one or two), mutually exclusive with `--graphs` (neither: argparse usage error).
+   One revision compares it with the working tree as it is on disk (uncommitted
+   edits included); two compare the revisions. Each is resolved in the flake's root
+   with `git rev-parse --verify --end-of-options REV^{commit}`; failure is the new
+   code `diff_unknown_rev` (message key `diff.unknown_rev`, both languages).
+2. **Evaluating a revision.** Through the `--base` machinery, called from one
+   adapter in `diff.py` (`_graph_at(config, commit)`), so a rename in `graph.py`
+   touches one line: `git worktree add --detach <tmp> <commit>` in a fresh
+   `tempfile.mkdtemp()`, the same `graph.load` with `Config(repo=<tmp>)` (same
+   attributes, timeout and errors: a failure is `graph_eval_failed` with the
+   revision named), and `git worktree remove --force <tmp>` plus `git worktree prune`
+   in a `finally`. The working tree (one revision given) is `graph.evaluate(config)`
+   as today, which also refreshes `cache_dir/graph.json`; a revision's graph never
+   touches that file (it is the graph of what is on disk, §1.1).
+3. **Per-revision cache.** `$XDG_CACHE_HOME/ariadne/rev/<schema>/<commit>-<lock>.json`,
+   with `<commit>` the full hash and `<lock>` the first 16 hex digits of the SHA-256 of
+   `git show <commit>:flake.lock` (`nolock` without one). A commit fixes its own
+   files, but the lock in the key keeps the entry honest if the evaluation is ever
+   given another lock (an `--override-input`, a reference lock file) and makes the
+   key say what the graph depends on; `<schema>` keeps graphs of another schema
+   apart. A hit is read and checked with `graph.validate`; a file that does not parse
+   or validate is removed and the revision evaluated again. A miss is written
+   atomically (temporary file and rename, like `write_cache`); a cache that cannot be
+   written does not fail the command. The working tree is never cached (it has no
+   commit). Pruning: after a write, keep the 64 newest files by mtime.
+4. **Output.** The same document as `--graphs`, plus one field added to
+   `docs/diff.schema.json` and SPEC §1.7 then: `"revs": {"before": {"rev", "commit"},
+   "after": {"rev", "commit"}}`, with `commit` null for the working tree (`revs` is
+   null with `--graphs`). The text prints both revisions above the summary.
+5. **Tests** (`tests/test_diff.py`, no Nix needed): a throwaway Git repository in
+   `tmp_path` with two commits, `_graph_at` replaced by a fake that returns a fixture
+   graph per commit and counts calls; a second run hits the cache (no call); a
+   different `flake.lock` gives a different key; a corrupt cache file is rebuilt; an
+   unknown revision is `diff_unknown_rev`; the temporary worktree is gone after a
+   success and after a failing evaluation (`git worktree list`).

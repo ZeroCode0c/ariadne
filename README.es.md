@@ -8,8 +8,8 @@ Escribes una vez módulos generales (*primitivas*) y dices por máquina, por usu
 *conjuntos* con nombre cuáles están encendidas y con qué valores (archivos de
 especificación en TOML, en Nix o en los dos). Ariadne comprueba la especificación al evaluar el flake, la
 convierte en módulos de NixOS y Home Manager, y publica un grafo de qué compone cada
-máquina y por qué. La CLI `ariadne` enseña ese grafo (`graph`, `check`, `explain`) y
-edita la especificación que hay detrás (`spec`), conservando un cambio solo si el flake
+máquina y por qué. La CLI `ariadne` enseña ese grafo (`graph`, `check`, `explain`), compara
+dos de ellos (`diff`) y edita la especificación que hay detrás (`spec`), conservando un cambio solo si el flake
 sigue compilando. `ops` lee las ediciones registradas en los commits (operaciones
 canónicas y versionadas en trailers `Ariadne-Op:`) y dice cuáles conmutan.
 

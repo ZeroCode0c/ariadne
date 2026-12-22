@@ -44,11 +44,36 @@ def _tail(text: str, n: int = 1500) -> str:
     return text[-n:] if len(text) > n else text
 
 
+LOCK_ENV = "ARIADNE_REFERENCE_LOCK_FILE"
+
+
+def reference_lock() -> Path | None:
+    """The lock file every evaluation reads instead of the flake's own flake.lock
+    (SPEC §1: `--reference-lock-file PATH` or $ARIADNE_REFERENCE_LOCK_FILE), or None.
+    A front end that keeps a machine's own lock outside the repo (nixctl) passes it, so
+    the graph is evaluated with the same versions the machine builds with."""
+    value = os.environ.get(LOCK_ENV, "").strip()
+    if not value:
+        return None
+    path = Path(value).expanduser().resolve()
+    if not path.is_file():
+        raise AriadneError("graph_bad_lock", t("graph.bad_lock", path=str(path)))
+    return path
+
+
+def _eval_argv(attr: str) -> list[str]:
+    argv = ["nix", "eval", "--json", "--no-write-lock-file"]
+    lock = reference_lock()
+    if lock:
+        argv += ["--reference-lock-file", str(lock)]
+    return argv + [f".#{attr}"]
+
+
 def load(config) -> dict:
     """Evaluate the flake's graph (the first of ATTRS it has). Raises AriadneError
-    graph_unsupported | graph_eval_failed | graph_invalid."""
+    graph_unsupported | graph_eval_failed | graph_invalid | graph_bad_lock."""
     for attr in ATTRS:
-        r = run(["nix", "eval", "--json", "--no-write-lock-file", f".#{attr}"], cwd=config.repo, timeout=EVAL_TIMEOUT)
+        r = run(_eval_argv(attr), cwd=config.repo, timeout=EVAL_TIMEOUT)
         if r.ok or not ("does not provide attribute" in r.stderr and attr in r.stderr):
             break
     else:

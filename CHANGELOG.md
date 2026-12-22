@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `--reference-lock-file PATH` / `$ARIADNE_REFERENCE_LOCK_FILE`: every evaluation reads that
+  lock instead of the flake's own (for front ends that keep a machine's lock outside
+  the repo); `diff`'s per-revision cache is keyed by it.
+
+### Added
+
 - `ariadne commands [--json]`: the subcommands, the contract they follow (`schema`) and
   the cache paths, so front ends such as nixctl delegate every listed command verbatim
   without a list of their own (SPEC §1.8).

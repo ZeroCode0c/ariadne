@@ -30,7 +30,15 @@ that writes it works too.
 
 **The flake.** `--flake PATH` (before the command), else `$ARIADNE_FLAKE`, else the
 nearest directory from the current one up that has a `flake.nix` (none:
-`flake_not_found`). Ariadne reads no configuration file of its own or of anyone
+`flake_not_found`).
+
+**The lock.** `--reference-lock-file PATH` (before the command), else
+`$ARIADNE_REFERENCE_LOCK_FILE`: every evaluation Ariadne runs (the graph, `check`,
+`spec` and its `--base` worktrees, the revisions of `diff`) reads that lock instead of
+the flake's `flake.lock`, with `nix eval --reference-lock-file`, and never writes one.
+A front end that keeps a machine's own lock outside the repo passes it, so the graph is
+the one the machine builds. A path that is not a file is `graph_bad_lock`. The
+per-revision cache of `diff` is then keyed by that file, not by the commit's lock. Ariadne reads no configuration file of its own or of anyone
 else's: a tool that wraps it (nixctl) passes `--flake`.
 
 **Errors.** With `--json`, an expected failure is the document

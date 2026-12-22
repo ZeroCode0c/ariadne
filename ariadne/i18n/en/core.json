@@ -6,5 +6,6 @@
   "core.flake_not_found": "No flake.nix in {path}.",
   "core.no_flake_here": "No flake.nix here or in any parent directory: pass --flake PATH or set {env}.",
   "core.cannot_lock": "Cannot take the edit lock {path}: {error}",
-  "core.cmd_commands": "list Ariadne's commands and the contract they follow (for front ends such as nixctl)"
+  "core.cmd_commands": "list Ariadne's commands and the contract they follow (for front ends such as nixctl)",
+  "core.opt_lock": "a lock file read instead of the flake's flake.lock (default: $ARIADNE_REFERENCE_LOCK_FILE)"
 }

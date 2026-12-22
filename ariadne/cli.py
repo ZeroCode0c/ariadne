@@ -7,6 +7,7 @@ and a line on stderr without it; either way the exit code is 2.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from . import __version__, diff, graph, i18n, ops
@@ -18,6 +19,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"ariadne {__version__}")
     parser.add_argument("--lang", help=t("core.opt_lang"))
     parser.add_argument("--flake", metavar="PATH", help=t("core.opt_flake"))
+    parser.add_argument("--reference-lock-file", metavar="PATH", help=t("core.opt_lock"))
     sub = parser.add_subparsers(dest="command", metavar="<command>")
     graph.register(sub)
     ops.register(sub)
@@ -56,6 +58,8 @@ def main(argv: list[str] | None = None) -> int:
             i18n.set_lang(a.split("=", 1)[1])
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.reference_lock_file:
+        os.environ[graph.LOCK_ENV] = args.reference_lock_file
     if not getattr(args, "func", None):
         parser.print_help()
         return 2

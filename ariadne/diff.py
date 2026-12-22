@@ -411,8 +411,13 @@ def _commit(repo: Path, rev: str) -> str:
 
 
 def _lock_key(repo: Path, commit: str) -> str:
-    """The first 16 hex digits of the SHA-256 of the flake's flake.lock at `commit`
+    """The first 16 hex digits of the SHA-256 of the lock the evaluation reads: the
+    reference lock when one is given (SPEC §1), else the flake's flake.lock at `commit`
     (`nolock` without one)."""
+    from .graph import reference_lock
+    ref = reference_lock()
+    if ref:
+        return "ref" + hashlib.sha256(ref.read_bytes()).hexdigest()[:13]
     prefix = _git(repo, "rev-parse", "--show-prefix").stdout.decode(errors="replace").strip()
     r = _git(repo, "cat-file", "blob", f"{commit}:{prefix}flake.lock")
     return hashlib.sha256(r.stdout).hexdigest()[:16] if r.returncode == 0 else "nolock"

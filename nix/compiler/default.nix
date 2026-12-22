@@ -32,15 +32,19 @@
   # Flake inputs the halves may use, chosen by the instance (e.g. { inherit (inputs) ags; }).
   # Halves receive them as `inputs`; nothing else from specialArgs reaches them.
 , inputs ? { }
+  # Optional: the spec in Nix, an attrset or a path to a .nix file that returns one, with
+  # the same tree as the TOML files (SPEC §2.6). It merges with them as the same level.
+, spec ? null
 }:
 let
-  args = { inherit lib root primitives language namespace conformance inputs; };
+  args = { inherit lib root primitives language namespace conformance inputs spec; };
   # The compiler is split by area (docs/CONTRACT.md has the map and who owns each file).
   # Every part is `{ lib, self, <args>…, ... }: { <names> }`; `self` holds the names of
   # all parts together, so a part reaches another's through it. A name may be defined
   # by one part only.
   files = [ ./common.nix ./catalog.nix ./conformance.nix ./spec.nix ./walk.nix ./resolve.nix ./load.nix ./modules.nix ./graph.nix ]
-    ++ [ ./legacy.nix ];
+    ++ [ ./legacy.nix ]
+    ++ [ ./nixspec.nix ];
   parts = map (f: { inherit f; names = import f (args // { inherit self; }); }) files;
   self = lib.foldl' (acc: p: acc // p.names) { } parts;
   defined = builtins.concatMap (p: map (n: { inherit n; f = baseNameOf p.f; }) (builtins.attrNames p.names)) parts;

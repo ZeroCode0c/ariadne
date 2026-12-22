@@ -71,10 +71,10 @@ let
     let
       declare = p: C.declare p;
       validate = ps: C.validateCatalog (map declare ps);
-      diag = { catalog ? fx, host ? { }, user ? { }, onHost ? { }, users ? null, sets ? { } }:
+      diag = { catalog ? fx, host ? { }, user ? { }, onHost ? { }, users ? null, sets ? { }, spec ? null }:
         C.diagnose {
           catalog = map declare catalog;
-          inherit sets;
+          inherit sets spec;
           host = "H";
           hostData = { users = [ "u" ]; } // host;
           users = if users != null then users else { u = { data = user; dataOnHost = onHost; }; };
@@ -376,13 +376,218 @@ let
           name = "precedence with [${lib.concatStringsSep " " present}] -> ${toString want}";
           ok = clean d && d.users.u.a.u == want;
         }) (subsets order);
+
+      # --- Nix as a spec source (SPEC §2.6). A spec is written as files (TOML-shaped
+      # data); `splitWith pick` sends each piece of it (a frame key, a slot, a list
+      # item) to TOML or to Nix, and `diagSplit` compiles the result.
+      splitWith = pick: e:
+        let
+          go = path: v:
+            # A side that gets nothing of a list or a table does not write it at all.
+            if lib.isList v && v != [ ] then
+              let
+                items = lib.imap0 (i: x: { inherit x; side = pick "${path}#${toString i}"; }) v;
+                part = no: let xs = map (y: y.x) (lib.filter (y: y.side != no) items); in if xs == [ ] then null else xs;
+              in { t = part "nix"; n = part "toml"; }
+            else if builtins.isAttrs v && v != { } then
+              let
+                parts = lib.mapAttrs (k: go "${path}.${k}") v;
+                part = f: let x = lib.filterAttrs (_: y: y != null) (lib.mapAttrs (_: f) parts); in if x == { } then null else x;
+              in { t = part (x: x.t); n = part (x: x.n); }
+            else let side = pick path; in
+              { t = if side != "nix" then v else null; n = if side != "toml" then v else null; };
+          r = go "" e;
+        in { t = if r.t == null then { } else r.t; n = if r.n == null then { } else r.n; };
+      # A tiny deterministic hash of a path, for splits that are neither all nor nothing.
+      hashOf = str: lib.foldl' (a: c: lib.mod (a * 31 + c) 1000003) 7 (map lib.strings.charToInt (lib.stringToCharacters str));
+      picks = {
+        toml = _: "toml";
+        nix = _: "nix";
+        both = _: "both";
+        odd = path: if lib.mod (hashOf path) 2 == 0 then "toml" else "nix";
+        even = path: if lib.mod (hashOf path) 2 == 0 then "nix" else "toml";
+        thirds = path: lib.elemAt [ "toml" "nix" "both" ] (lib.mod (hashOf path) 3);
+      };
+      diagSplit = pick: full:
+        let
+          host = splitWith pick full.host;
+          user = splitWith pick (full.user or { });
+          onHost = splitWith pick (full.onHost or { });
+          sets = lib.mapAttrs (_: splitWith pick) (full.sets or { });
+        in C.diagnose {
+          catalog = map declare fx;
+          host = "H";
+          hostData = host.t;
+          users.u = { data = user.t; dataOnHost = onHost.t; };
+          sets = lib.mapAttrs (_: x: x.t) sets;
+          spec = {
+            hosts.H = host.n;
+            users.u = user.n // { on.H = onHost.n; };
+            sets = lib.mapAttrs (_: x: x.n) sets;
+          };
+        };
+      sorted = lib.sort (x: y: x < y);
+      # What the modules and the graph get, without where it came from.
+      fingerprint = d: {
+        errors = sorted (codes d);
+        warnings = warnings d;
+        on = on d;
+        usersOn = lib.mapAttrs (_: sorted) d.usersOn;
+        # Union lists as sets: splitting a file reorders its layers.
+        host = lib.mapAttrs (_: lib.mapAttrs (_: v: if lib.isList v then sorted v else v)) d.host;
+        users = lib.mapAttrs (_: lib.mapAttrs (_: lib.mapAttrs (_: v: if lib.isList v then sorted v else v))) d.users;
+        deviations = map (x: removeAttrs x [ "file" ]) d.detail.deviations;
+        defined = lib.mapAttrs (_: lib.mapAttrs (_: r: r.defined)) d.detail.host;
+      };
+      fullSpec = {
+        host = { users = [ "u" ]; use = [ "s1" "c" "t" ]; off = [ "t/al" ]; a.e = 5; c.list = [ "x" "w" ]; };
+        user = { use = [ "w" ]; a.u = 20; c.mine = [ "m" "k" ]; t.x = 3; w.mine = [ "p" ]; };
+        onHost = { a.ue = 200; c.mine = [ "n" ]; };
+        sets = {
+          s1 = { description = "one"; use = [ "a" "s2" ]; c.list = [ "y" ]; a.u = 21; };
+          s2 = { use = [ "n" ]; a.e = 7; c.list = [ "z" "y" ]; off = [ "zz" ]; };
+          zz.use = [ "b" ];
+        };
+      };
+      brokenSpec = {
+        host = { users = [ "u" ]; use = [ "a" "nope" ]; a.zzz = 1; a.u = 1; };
+        user = { a.u = "x"; zzz.y = 1; };
+        onHost = { a = 3; };
+        sets.s1 = { use = [ "gone" ]; a.e = "five"; };
+      };
+      allLayers = d: lib.concatMap (np: lib.concatMap (h: d.detail.host.${np}.${h}.layers) (builtins.attrNames d.detail.host.${np})) (builtins.attrNames d.detail.host)
+        ++ lib.concatMap (np: lib.concatMap (h: d.detail.users.u.detail.${np}.${h}.layers) (builtins.attrNames d.detail.users.u.detail.${np})) (builtins.attrNames d.detail.users.u.detail);
+      kindsOf = d: lib.unique (map (l: l.source.kind + lib.optionalString (l.source ? attr) "+nix") (allLayers d));
+      reference = fingerprint (diagSplit picks.toml fullSpec);
+      # One conflicting slot per kind of file, written both ways round.
+      conflictCases = [
+        { name = "host"; toml = { host.a.e = 1; }; nix = { hosts.H.a.e = 2; }; swap = { host.a.e = 2; }; swapNix = { hosts.H.a.e = 1; }; }
+        { name = "user"; toml = { user.a.u = 1; }; nix = { users.u.a.u = 2; }; swap = { user.a.u = 2; }; swapNix = { users.u.a.u = 1; }; }
+        { name = "user@host"; toml = { onHost.a.ue = 1; }; nix = { users.u.on.H.a.ue = 2; }; swap = { onHost.a.ue = 2; }; swapNix = { users.u.on.H.a.ue = 1; }; }
+        { name = "set"; toml = { sets.s.a.e = 1; }; nix = { sets.s.a.e = 2; }; swap = { sets.s.a.e = 2; }; swapNix = { sets.s.a.e = 1; }; }
+      ];
+      withHostUse = x: x // { host = (x.host or { }) // { use = [ "a" "s" ]; }; sets = { s = { }; } // (x.sets or { }); };
+      conflictTests = lib.concatMap (k:
+        let
+          one = diag (withHostUse (k.toml // { spec = k.nix; }));
+          other = diag (withHostUse (k.swap // { spec = k.swapNix; }));
+          ref = if k.name == "host" || k.name == "set" then "e" else if k.name == "user" then "u" else "ue";
+          valueOf = d: if ref == "e" then d.host.a.e else d.users.u.a.${ref};
+        in [
+          { name = "source conflict (${k.name}): one error, either way round, the TOML value stays";
+            ok = only "source_conflict" one && only "source_conflict" other && valueOf one == 1 && valueOf other == 2; }
+        ]) conflictCases;
+
+      nixTests = conflictTests ++ map (mode: {
+        name = "split ${mode}: the same values, nodes, errors and deviations as all in TOML";
+        ok = fingerprint (diagSplit picks.${mode} fullSpec) == reference && reference.errors == [ ];
+      }) [ "nix" "both" "odd" "even" "thirds" ] ++ map (mode: {
+        name = "split ${mode} of a broken spec: the same error codes as all in TOML";
+        ok = sorted (codes (diagSplit picks.${mode} brokenSpec)) == sorted (codes (diagSplit picks.toml brokenSpec))
+          && codes (diagSplit picks.toml brokenSpec) != [ ];
+      }) [ "nix" "odd" "even" ] ++ [
+        { name = "nix sources: all in TOML gives file layers, all in Nix nix layers";
+          ok = sorted (kindsOf (diagSplit picks.toml fullSpec)) == [ "default" "file" "set" ]
+            && sorted (kindsOf (diagSplit picks.nix fullSpec)) == [ "default" "nix+nix" "set+nix" ]; }
+        { name = "nix: a host only in Nix compiles"; ok = clean (C.diagnose { catalog = map declare fx; host = "H"; hostData = { }; users = { }; spec.hosts.H = { users = [ "u" ]; use = [ "a" ]; }; spec.users.u = { }; }); }
+        { name = "nix: the users a host lists in Nix are hosted";
+          ok = let d = C.diagnose { catalog = map declare fx; host = "H"; hostData = { users = [ "u" ]; }; users = { u.data = { }; }; spec.hosts.H.users = [ "v" ]; spec.users.v.a.u = 3; }; in
+            clean d && builtins.attrNames d.users == [ "u" "v" ] && d.users.v.a.u == 3; }
+        { name = "nix: use lists join"; ok = on (diag { host.use = [ "a" ]; spec.hosts.H.use = [ "c" ]; }) == [ "a" "c" ]; }
+        { name = "nix: a cut in Nix cuts what TOML brings"; ok = on (diag { host.use = [ "a" "c" ]; spec.hosts.H.off = [ "c" ]; }) == [ "a" ]; }
+        { name = "nix: union slots join both sides, each its own layer";
+          ok = let d = diag { host = { use = [ "c" ]; c.list = [ "x" ]; }; spec.hosts.H.c.list = [ "y" "x" ]; }; in
+            clean d && sorted d.host.c.list == [ "x" "y" ]
+            && map (l: l.source.kind) d.detail.host.c.list.layers == [ "default" "nix" "file" ]; }
+        { name = "nix: the same single value on both sides is no conflict; both layers, the TOML one wins";
+          ok = let d = diag { host = { use = [ "a" ]; a.e = 4; }; spec.hosts.H.a.e = 4; }; ls = d.detail.host.a.e.layers; in
+            clean d && d.host.a.e == 4 && map (l: { k = l.source.kind; inherit (l) wins; }) ls
+              == [ { k = "default"; wins = false; } { k = "nix"; wins = false; } { k = "file"; wins = true; } ]; }
+        { name = "nix: a layer from Nix names its attribute";
+          ok = let d = diag { host.use = [ "a" ]; spec.hosts.H.a.e = 4; }; w = lib.findFirst (l: l.wins) null d.detail.host.a.e.layers; in
+            w.source.kind == "nix" && w.source.attr == "hosts.H.a.e" && w.source.line != null; }
+        { name = "nix: a set value from Nix keeps the set's path and names the attribute";
+          ok = let d = diag { host.use = [ "s" ]; sets.s.use = [ "a" ]; spec.sets.s.a.e = 6; }; w = lib.findFirst (l: l.wins) null d.detail.host.a.e.layers; in
+            clean d && d.host.a.e == 6 && w.source.kind == "set" && w.source.set == "s" && w.source.attr == "sets.s.a.e" && w.source.via == [ "s" ]; }
+        { name = "nix: a set only in Nix is a node"; ok = on (diag { host.use = [ "k" ]; spec.sets.k.use = [ "a" ]; }) == [ "a" ]; }
+        { name = "nix: two sets, one per side, still conflict like two TOML sets";
+          ok = only "conflict" (diag { host.use = [ "s1" "s2" "a" ]; sets.s1.a.e = 1; spec.sets.s2.a.e = 2; }); }
+        { name = "nix: the own file in Nix decides a conflict between sets, as a deviation";
+          ok = let d = diag { host.use = [ "s1" "s2" "a" ]; sets = { s1.a.e = 1; s2.a.e = 2; }; spec.hosts.H.a.e = 9; }; in clean d && d.host.a.e == 9; }
+        { name = "nix: set descriptions that differ conflict";
+          ok = only "source_conflict" (diag { sets.s.description = "one"; spec.sets.s.description = "two"; })
+            && clean (diag { sets.s.description = "one"; spec.sets.s.description = "one"; }); }
+        { name = "nix: an error in the Nix side names the attribute, not the TOML file";
+          ok = let m = firstMessage (diag { spec.hosts.H.a.zzz = 1; }); in
+            only "unknown" (diag { spec.hosts.H.a.zzz = 1; }) && lib.hasInfix "hosts.H" m && !(lib.hasInfix "host.toml" m); }
+        { name = "nix: a scope error in Nix says which attribute the slot goes in";
+          ok = let d = diag { spec.hosts.H.a.u = 1; }; in only "scope" d && lib.hasInfix "users.u" (firstMessage d); }
+        { name = "nix: a bad Nix value does not reach the merged spec (one error, not two)";
+          ok = codes (diag { host.use = [ "a" ]; spec.hosts.H = { a.e = "five"; use = [ "zzz" ]; }; }) == [ "type" "unknown" ]
+            || codes (diag { host.use = [ "a" ]; spec.hosts.H = { a.e = "five"; use = [ "zzz" ]; }; }) == [ "unknown" "type" ]; }
+        { name = "nix: users that are not a list, in Nix"; ok = only "type" (diag { spec.hosts.H.users = "u"; }); }
+        { name = "nix: the spec's shape is checked";
+          ok = only "shape" (diag { spec = { hostz = { }; }; }) && only "shape" (diag { spec.hosts.H = 3; })
+            && only "shape" (diag { spec.users.u.on = 1; }) && only "shape" (diag { spec = 3; }); }
+        { name = "nix: an empty spec changes nothing";
+          ok = let x = diagSplit picks.toml fullSpec; y = C.diagnose { catalog = map declare fx; host = "H"; hostData = fullSpec.host;
+            users.u = { data = fullSpec.user; dataOnHost = fullSpec.onHost; }; sets = fullSpec.sets; }; in
+            fingerprint x == fingerprint y && x.detail.host == y.detail.host && x.detail.users.u.detail == y.detail.users.u.detail; }
+      ];
     in
-    tests ++ precedence;
+    tests ++ precedence ++ nixTests;
 
   # The fixture repo, end to end: files on disk → graph and modules.
   graph = C.graph [ "desktop" "laptop" ];
   dropGraph = (mkWith { root = ./repo-drop; } "en").graph [ "one" "two" ];
-  repoTests = [
+  # The same repo written only in Nix (nix-only/spec.nix), and the TOML repo with that
+  # same spec in Nix too (merging a spec with itself changes nothing).
+  nixOnly = mkWith { root = ./nix-only; spec = ./nix-only/spec.nix; } "en";
+  nixGraph = nixOnly.graph [ "desktop" "laptop" ];
+  twice = mkWith { spec = ./nix-only/spec.nix; } "en";
+  twiceGraph = twice.graph [ "desktop" "laptop" ];
+  # A graph without where things came from (a layer both sources give counts once; a
+  # primitive's path is relative to `root`, which differs).
+  noSources = g:
+    let vals = lib.mapAttrs (_: lib.mapAttrs (_: r: r // { layers = lib.unique (map (l: removeAttrs l [ "source" ]) r.layers); })); in
+    removeAttrs g [ "sources" "nix_spec" ] // {
+      catalog = map (p: removeAttrs p [ "path" ]) g.catalog;
+      hosts = lib.mapAttrs (_: h: removeAttrs h [ "spec_files" ] // {
+        values = vals h.values;
+        user_values = lib.mapAttrs (_: u: removeAttrs u [ "spec_files" ] // { values = vals u.values; }) h.user_values;
+      }) g.hosts;
+      sets = lib.mapAttrs (_: x: removeAttrs x [ "spec_files" ]) g.sets;
+    };
+  hmOpts = { options.tui = lib.mkOption { type = types.str; default = "off"; }; options.aliases = lib.mkOption { type = types.str; default = "off"; }; };
+  nxOpts = [ { options.out = lib.mkOption { type = types.str; }; } { options.warnings = lib.mkOption { type = types.listOf types.str; default = [ ]; }; } ];
+  nixRepoTests = [
+    { name = "nix-only repo: the same graph as the TOML one, but for the sources"; ok = noSources nixGraph == noSources graph; }
+    { name = "TOML repo plus the same spec in Nix: the same graph as TOML alone, but for the sources"; ok = noSources twiceGraph == noSources graph; }
+    { name = "nix-only repo: the same modules";
+      ok = (lib.evalModules { modules = [ (nixOnly.nixos "desktop") ] ++ nxOpts; }).config.out == "engine on, users: alice"
+        && (lib.evalModules { modules = [ (nixOnly.home "desktop" "alice") hmOpts ]; }).config == (lib.evalModules { modules = [ (C.home "desktop" "alice") hmOpts ]; }).config; }
+    { name = "graph: the sources in use"; ok = graph.sources == [ "toml" ] && nixGraph.sources == [ "nix" ] && twiceGraph.sources == [ "toml" "nix" ]; }
+    { name = "graph: each host's spec files, per source";
+      ok = nixGraph.hosts.desktop.spec_files == { toml = null; nix = "hosts.desktop"; }
+        && graph.hosts.desktop.spec_files == { toml = "hosts/desktop/host.toml"; nix = null; }
+        && twiceGraph.hosts.desktop.user_values.alice.spec_files == { user = { toml = "users/alice/user.toml"; nix = "users.alice"; }; "user@host" = { toml = null; nix = null; }; }
+        && nixGraph.sets.studio.spec_files == { toml = null; nix = "sets.studio"; }; }
+    { name = "graph: nix_spec lists what Nix gives each file, by its TOML path, with the file and line";
+      ok = let x = nixGraph.nix_spec."sets/studio.toml"; in
+        x.attr == "sets.studio" && x.path == "spec.nix" && builtins.isInt x.line && x.values == { engine.extra = [ "gimp" ]; }
+        && nixGraph.nix_spec."hosts/desktop/host.toml".users == [ "alice" ] && graph.nix_spec == { }; }
+    { name = "graph: a value from a Nix set says the attribute and the file";
+      ok = let l = lib.last nixGraph.hosts.desktop.user_values.alice.values.engine.extra.layers; in
+        l.source.kind == "set" && l.source.attr == "sets.studio.engine.extra" && l.source.path == "spec.nix" && l.source.set == "studio"; }
+    { name = "graph: the same value in both sources gives two layers"; ok = lib.length twiceGraph.hosts.desktop.user_values.alice.values.engine.extra.layers == 3; }
+    { name = "load: a host only in Nix needs no TOML file; one in neither says both";
+      ok = (nixOnly.diagnose (nixOnly.load "desktop")).errors == [ ]
+        && (let e = builtins.head (nixOnly.diagnose (nixOnly.load "nowhere")).errors; in e.code == "missing" && lib.hasInfix "hosts.nowhere" e.message); }
+    { name = "load: the Nix spec may be inline, without a file";
+      ok = let c = mkWith { root = ./nix-only; spec = { hosts.h.users = [ "bob" ]; users.bob.use = [ "tui" ]; }; } "en"; d = c.diagnose (c.load "h"); in
+        d.errors == [ ] && lib.elem "tui" d.usersOn.bob; }
+  ];
+  repoTests = nixRepoTests ++ [
     { name = "graph is JSON"; ok = (builtins.tryEval (builtins.toJSON graph)).success; }
     { name = "graph: schema, catalog, files"; ok = graph.schema == 1 && map (p: p.name) graph.catalog == [ "engine" "tui" ] && graph.files.host == "hosts/{host}/host.toml"; }
     { name = "graph: desktop compiles, with its sets"; ok = graph.hosts.desktop.ok && lib.sort (x: y: x < y) (map (s: s.name) graph.hosts.desktop.sets) == [ "base" "studio" ]; }

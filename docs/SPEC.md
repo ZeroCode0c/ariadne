@@ -79,9 +79,11 @@ was, and a cache that cannot be written does not fail the command. A viewer
   }],
   "sets": {"studio": {"path": "sets/studio.toml", "description": "…", "use": ["engine", "base"],
                       "off": [], "values": {"engine": {"extra": ["gimp"]}},
-                      "used_by": [{"host": "desktop", "user": null, "cuts": ["tui/aliases"]}]}},
+                      "used_by": [{"host": "desktop", "user": null, "cuts": ["tui/aliases"]}],
+                      "spec_files": {"toml": "sets/studio.toml", "nix": null}}},
   "hosts": {"desktop": {
     "ok": true, "file": "hosts/desktop/host.toml",
+    "spec_files": {"toml": "hosts/desktop/host.toml", "nix": "hosts.desktop"},
     "errors": [{"code": "scope", "file": "hosts/desktop/host.toml", "message": "error[scope]: …"}],
     "warnings": [{"file": "…", "message": "…"}],
     "users": ["alice"], "use": ["studio"], "off": ["tui/aliases"],
@@ -92,12 +94,18 @@ was, and a cache that cannot be written does not fail the command. A viewer
     "sets": [{"name": "studio", "via": ["studio"], "attached_in": "hosts/desktop/host.toml"}],
     "values": {"engine": {}},
     "user_values": {"alice": {"files": {"user": "…", "user@host": "…"}, "use": [], "off": [],
+                              "spec_files": {"user": {"toml": "…", "nix": "users.alice"},
+                                             "user@host": {"toml": null, "nix": null}},
                               "off_by_file": {"user": [], "user@host": []},
                               "use_by_file": {"user": [], "user@host": []}, "own_sets": [],
                               "active": ["engine", "tui"], "tree": [Node], "cuts": [Cut], "deviations": [Deviation],
                               "sets": [SetUse], "values": {"engine": {"access": Slot}}}}
   }},
   "suggestions": [{"code": "unused_set", "set": "old", "message": "…"}],
+  "sources": ["toml", "nix"],
+  "nix_spec": {"hosts/desktop/host.toml": {"attr": "hosts.desktop", "path": "spec.nix", "line": 3,
+                                           "use": ["studio"], "off": [], "users": ["alice"],
+                                           "values": {"engine": {}}}},
   "conformance": {"files": 80, "in_primitives": 10, "in_legacy": 2, "pending": 68, "debt": 27,
                   "by_kind": {"program": 28}, "legacy": 1, "legacy_debt": 14}
 }
@@ -128,8 +136,18 @@ user brings through their own `use`, even when the host brings them too.
 - `Slot` = `{"value", "defined": bool, "layers": [Layer…]}`. `Layer` =
   `{"level", "value", "wins": bool, "source"}`; levels are 0 default < 1 set
   < 2 own file < 3 the user's file for this machine. `source` is
-  `{"kind": "default"}`, `{"kind": "file", "path"}` or `{"kind": "set", "path",
-  "set", "via", "attached_in"}`.
+  `{"kind": "default"}`, `{"kind": "file", "path"}`, `{"kind": "nix", "path",
+  "line", "attr"}` (the value is written in the Nix spec, §2.6: `attr` is its
+  attribute, `hosts.desktop.engine.x`, and `path`/`line` where it is written, either
+  of them null when unknown) or `{"kind": "set", "path", "set", "via",
+  "attached_in"}`; a set's value written in Nix also has `attr` and `line`, and its
+  `path` is the `.nix` file.
+- Where the spec comes from (§2.6): `sources` lists the ones in use (`toml`, `nix`).
+  `spec_files` (per host, per user's file, per set) gives, for each source, the TOML
+  file that exists (else null) and the Nix attribute that defines it (else null).
+  `nix_spec` holds, by the TOML path of each file, what the Nix spec gives it (only
+  what passes its checks): `attr`, `path`, `line`, `use`, `off`, `values` (and
+  `users` for a host); `{}` without a Nix spec.
 - `suggestions[].code` ∈ `drop_member` (everyone who uses the set cuts that
   node in their own file — a cut made by the set itself or by a set inside it does
   not count, and a node the set already cuts is never suggested) | `unused_set`. `conformance` is null unless the flake asks for it (§2.3); `files` =
@@ -137,7 +155,7 @@ user brings through their own `use`, even when the host brings them too.
   counts legacy nodes and `legacy_debt` adds up their debt.
 - `errors[].code` ∈ `scope | unknown | shape | type | missing | catalog |
   visibility | hosting | requirement | conflict | cycle | dependency |
-  conformance | legacy_shape | legacy_host`; `message` is the compiler's own text, in the language the flake
+  conformance | legacy_shape | legacy_host | source_conflict`; `message` is the compiler's own text, in the language the flake
   chose (§2.4). A host with errors does not build.
 
 ### 1.3 Views
@@ -165,6 +183,13 @@ A user-scope slot needs `--user` unless the machine hosts exactly one user.
 | `add` / `remove` | `P.S ITEM` | adds / removes ITEM in the file's own list; only for list slots. `remove` of an item that comes from elsewhere is refused (`graph_noop`), pointing at `explain` |
 | `attach` / `detach` | `NODE` | adds / removes NODE (a set or a primitive) in the top-level `use` list |
 | `off` / `on` | `NODE` | adds / removes NODE (any node, at any depth) in the top-level `off` list; a user may not cut a host-level node (`graph_wrong_scope`) |
+
+The CLI writes only TOML. An edit of what the Nix spec decides for the same file
+(`nix_spec`) is refused with `graph_from_nix`, naming the attribute and where it is
+written: `set` of a `single` slot Nix gives, `unset` of a slot only Nix gives, `add`
+of an item Nix already lists, `remove` of an item only Nix lists, `attach`/`off` of a
+name Nix already lists and `detach`/`on` of one only Nix lists. What joins it stays
+writable: new items of a `union` slot or list, `set` of a `union` slot, other slots.
 
 Before writing: the target must exist (`graph_unknown_host`, a user must be
 hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
@@ -245,6 +270,7 @@ c = ariadne.lib.compiler {
   language = "es";            # messages; "en" by default, unknown → "en"
   inputs = { inherit (inputs) ags; };   # optional: flake inputs halves may use
   conformance = { modules = [ ./modules ]; pending = ./pending.toml; };  # optional
+  spec = ./spec.nix;          # optional: the spec in Nix too (§2.6)
 };
 # NixOS:         modules = [ (c.nixos "desktop") … ];
 # Home Manager:  modules = [ (c.home "desktop" "alice") … ];
@@ -376,7 +402,8 @@ Every other key is a `[primitive]` table of slot values.
 
 ### 2.4 Messages
 
-From `ariadne/i18n/<language>/compiler.json`, like the CLI's, so both
+From `ariadne/i18n/<language>/compiler.json` and `compiler-<area>.json` (the Nix
+source's are in `compiler-nix.json`), like the CLI's, so both
 languages keep the same keys and placeholders (`tests/test_i18n.py`); every key
 the compiler uses and every error code it emits must exist
 (`tests/test_compiler.py`). A message reads `error[<code name>]: <text>`; the
@@ -392,4 +419,44 @@ subset of layers, and a cut at every node of a nested tree (against an
 independent reachability oracle); the suite runs in each language. A fixture
 repo (`nix/compiler/tests/repo`) covers files on disk → graph and modules, and
 its graph is the CLI's fixture (`tools/make-graph-fixture.sh` →
-`tests/fixtures/graph.json`).
+`tests/fixtures/graph.json`). The Nix source (§2.6) is tested by property: one spec sent whole
+to TOML, whole to Nix, to both, or split piece by piece (frame keys, slots, list items)
+gives the same values, nodes, errors and deviations; conflicts are checked per kind of
+file both ways round; `nix/compiler/tests/nix-only` is the fixture repo written only in
+Nix, whose graph equals the TOML one but for the sources.
+
+### 2.6 The spec in Nix
+
+Anyone may write the spec in Nix instead of TOML, or split it between both. The
+compiler's `spec` argument is an attrset, or a path to a `.nix` file that returns one
+(or a function `{ lib }: { … }`), with the tree of the TOML files and their frame keys
+unchanged:
+
+```nix
+{
+  hosts.desktop = { users = [ "alice" ]; use = [ "studio" ]; off = [ "tui/aliases" ]; engine.x = 2; };
+  users.alice = { use = [ "studio" ]; tui.theme = "light"; on.desktop.engine.extra = [ "gimp" ]; };
+  sets.studio = { description = "…"; use = [ "engine" "base" ]; engine.extra = [ "gimp" ]; };
+}
+```
+
+- `hosts.<H>` is `hosts/<H>/host.toml`, `users.<U>` is `users/<U>/user.toml` (with
+  `on.<H>` for `users/<U>/on/<H>.toml`), `sets.<S>` is `sets/<S>.toml`. Any other
+  top-level key, or an entry that is not an attrset, is a `shape` error.
+- **The same level.** An entry and its TOML file are one file: a host, a user or a set
+  may live in either or in both; neither existing is the usual `missing`. A user the
+  Nix host lists is hosted like one the TOML lists.
+- **Merging.** Lists of names (`users`, `use`, `off`) and `union` slots join (union
+  items are a set: their order is not part of the contract). A `single` slot both give
+  with the same value is fine (two layers, the TOML one marked as winner); with
+  different values it is `source_conflict`, the TOML value stays and only its layer
+  is listed. Two different `description`s of a set are `source_conflict` too.
+- **Checks.** The Nix side of each file is checked like a file of that kind, on its
+  own; its errors name the attribute and where it is written
+  (`hosts.desktop (spec.nix:3): …`), a scope error says which attribute the slot goes
+  in, and what fails a check does not join the TOML side (so it is reported once).
+- **Where from.** Layers keep their source (§1.2: `nix`, or a set's `attr`), so
+  `explain` shows the attribute and the line; positions come from Nix
+  (`builtins.unsafeGetAttrPos`), relative to `root`.
+- Slots stay read-only options: a value written in Nix goes through the compiler like
+  any other, there is no `mkForce` door. The TOML stays the layer tools write (§1.4).

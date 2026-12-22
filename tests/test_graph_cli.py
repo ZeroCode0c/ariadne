@@ -431,3 +431,59 @@ def test_no_flake_is_an_error_document(tmp_path, monkeypatch):
     assert code == 2 and out["error"]["code"] == "flake_not_found"
     code, out = as_json("--flake", str(tmp_path), "check")
     assert code == 2 and out["error"]["code"] == "flake_not_found"
+
+
+# --- the Nix spec (SPEC §2.6): `spec` writes TOML only --------------------------------
+
+def nix_doc():
+    """The fixture, as if a Nix spec also gave alice's file and desktop's some values."""
+    doc = copy.deepcopy(DOC)
+    doc["sources"] = ["toml", "nix"]
+    doc["nix_spec"] = {
+        "users/alice/user.toml": {"attr": "users.alice", "path": "spec.nix", "line": 7, "use": ["engine"], "off": [],
+                                  "values": {"engine": {"access": False, "extra": ["vim"]}}},
+        "hosts/desktop/host.toml": {"attr": "hosts.desktop", "path": "spec.nix", "line": 2, "use": ["tui"],
+                                    "off": ["engine"], "users": ["alice"], "values": {}},
+    }
+    return doc
+
+
+@pytest.mark.parametrize("op,target,ref,value", [
+    ("set", "user:alice", "engine.access", True),         # a single slot Nix decides
+    ("unset", "user:alice", "engine.access", None),       # only Nix has it
+    ("add", "user:alice", "engine.extra", "vim"),          # already there, from Nix
+    ("remove", "user:alice", "engine.extra", "vim"),       # only Nix has it
+    ("attach", "user:alice", None, "engine"),
+    ("detach", "host:desktop", None, "tui"),
+    ("off", "host:desktop", None, "engine"),
+    ("on", "host:desktop", None, "engine"),
+])
+def test_editing_what_nix_decides_is_refused(repo, op, target, ref, value):
+    with pytest.raises(AriadneError) as e:
+        graph.plan_edit(nix_doc(), op, target, ref, value, repo=repo)
+    assert e.value.code == "graph_from_nix"
+    assert "spec.nix:" in e.value.message and ("users.alice" in e.value.message or "hosts.desktop" in e.value.message)
+
+
+def test_what_joins_nix_can_still_be_written_in_toml(repo):
+    doc = nix_doc()
+    assert 'extra = ["inkscape"]' in graph.plan_edit(doc, "add", "user:alice", "engine.extra", "inkscape", repo=repo)["new"]
+    assert 'extra = ["x"]' in graph.plan_edit(doc, "set", "user:alice", "engine.extra", ["x"], repo=repo)["new"]  # a union slot
+    assert "studio" not in graph.plan_edit(doc, "detach", "user:alice", None, "studio", repo=repo)["new"]
+    assert 'theme = "light"' in graph.plan_edit(doc, "set", "user:alice", "tui.theme", "light", repo=repo)["new"]
+
+
+def test_the_cli_refuses_with_the_code(repo, monkeypatch):
+    monkeypatch.setattr(graph, "load", lambda cfg: nix_doc())
+    code, doc = as_json("spec", "set", "user:alice", "engine.access", "true")
+    assert code == 2 and doc["error"]["code"] == "graph_from_nix"
+
+
+def test_a_nix_layer_says_its_attribute_and_where():
+    assert graph.source_text({"kind": "nix", "path": "spec.nix", "line": 4, "attr": "hosts.desktop.engine.x"}) \
+        == "hosts.desktop.engine.x in the Nix spec (spec.nix:4)"
+    assert graph.source_text({"kind": "nix", "path": None, "line": None, "attr": "hosts.desktop.engine.x"}) \
+        == "hosts.desktop.engine.x in the Nix spec (?)"
+    text = graph.source_text({"kind": "set", "set": "studio", "via": ["studio"], "attached_in": "hosts/desktop/host.toml",
+                              "path": "spec.nix", "line": 9, "attr": "sets.studio.engine.extra"})
+    assert text == "set studio (attached in hosts/desktop/host.toml), sets.studio.engine.extra in the Nix spec (spec.nix:9)"

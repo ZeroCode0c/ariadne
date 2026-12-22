@@ -1,0 +1,13 @@
+{
+  "_meta": "Mensajes de la fuente de especificación en Nix (nix/compiler/nixspec.nix, SPEC §2.6).",
+  "compiler.nix.where": "{attr} ({file})",
+  "compiler.nix.where_inline": "{attr} (especificación en Nix)",
+  "compiler.nix.not_a_spec": "{file}: la especificación en Nix debe ser un conjunto de atributos `{ hosts = { … }; users = { … }; sets = { … }; }`",
+  "compiler.nix.unknown_key": "{file}: la especificación en Nix tiene `{key}`, que no es `hosts`, `users` ni `sets`",
+  "compiler.nix.not_an_entry": "`{where}` en la especificación en Nix debe ser un conjunto de atributos, como un archivo de especificación",
+  "compiler.nix.conflict": "`{ref}` vale {toml} en {file} y {nix} en {where}: los dos son el mismo nivel y el hueco toma un solo valor\n  = ayuda: déjalo solo en uno de los dos",
+  "compiler.nix.description_conflict": "el conjunto `{set}` tiene una descripción en {file} y otra en {where}\n  = ayuda: déjala solo en uno de los dos",
+  "compiler.nix.no_host_file": "no existe ni {file} ni `{attr}` en la especificación en Nix: cada equipo declara sus usuarios y sus valores en uno de los dos",
+  "compiler.nix.no_user_file": "{file} aloja a `{user}`, pero no existe ni {missing} ni `{attr}` en la especificación en Nix",
+  "compiler.code.source_conflict": "conflicto_de_fuentes"
+}

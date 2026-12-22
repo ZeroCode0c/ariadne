@@ -152,6 +152,10 @@
      ]
     }
    ],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/desktop/host.toml"
+   },
    "tree": [
     {
      "file": "hosts/desktop/host.toml",
@@ -247,6 +251,16 @@
        ]
       }
      ],
+     "spec_files": {
+      "user": {
+       "nix": null,
+       "toml": "users/alice/user.toml"
+      },
+      "user@host": {
+       "nix": null,
+       "toml": null
+      }
+     },
      "tree": [
       {
        "file": "hosts/desktop/host.toml",
@@ -390,6 +404,10 @@
    "off": [],
    "ok": false,
    "sets": [],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/laptop/host.toml"
+   },
    "tree": [],
    "use": [],
    "user_values": {
@@ -430,6 +448,16 @@
        ]
       }
      ],
+     "spec_files": {
+      "user": {
+       "nix": null,
+       "toml": "users/alice/user.toml"
+      },
+      "user@host": {
+       "nix": null,
+       "toml": null
+      }
+     },
      "tree": [
       {
        "file": "users/alice/user.toml",
@@ -572,12 +600,17 @@
   }
  },
  "namespace": "t",
+ "nix_spec": {},
  "schema": 1,
  "sets": {
   "base": {
    "description": "",
    "off": [],
    "path": "sets/base.toml",
+   "spec_files": {
+    "nix": null,
+    "toml": "sets/base.toml"
+   },
    "use": [
     "tui"
    ],
@@ -608,6 +641,10 @@
    "description": "Nobody uses this.",
    "off": [],
    "path": "sets/old.toml",
+   "spec_files": {
+    "nix": null,
+    "toml": "sets/old.toml"
+   },
    "use": [
     "tui"
    ],
@@ -618,6 +655,10 @@
    "description": "Tools for the studio.",
    "off": [],
    "path": "sets/studio.toml",
+   "spec_files": {
+    "nix": null,
+    "toml": "sets/studio.toml"
+   },
    "use": [
     "engine",
     "base"
@@ -652,6 +693,9 @@
    }
   }
  },
+ "sources": [
+  "toml"
+ ],
  "suggestions": [
   {
    "code": "unused_set",

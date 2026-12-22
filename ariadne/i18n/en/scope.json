@@ -1,0 +1,14 @@
+{
+  "_meta": {
+    "name": "English"
+  },
+  "scope.graph_wide_effect": {
+    "one": "{op} on {target} ({what}) changes {n} destination: {affects}.",
+    "other": "{op} on {target} ({what}) changes {n} destinations, not only one: {affects}."
+  },
+  "scope.alternative": "To change only what you mean, instead: {ops}.",
+  "scope.unmatched_union": "{target}: no narrower edit (a union list cannot lose an item from a nearer file).",
+  "scope.unmatched_unpredictable": "{target}: no narrower edit (the slot would be left without a value or with a conflict).",
+  "scope.unmatched_not_equal": "{target}: no narrower edit (a cut there would also switch off what arrives by another path).",
+  "scope.unmatched_user_scope": "{target}: no narrower edit (a user may not cut a node without a home half)."
+}

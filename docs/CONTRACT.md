@@ -30,10 +30,11 @@ parallel never picks the same name or edits the same lines.
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
 | `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
+| `ariadne/scope.py` | the scope warning `graph_wide_effect` (SPEC §1.4): pure, reads a graph document and one edit | `wide_effect`, `message`, `simulate`, `results`, `owners` |
 | `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing; catalogs | — |
 | `ariadne/diff.py` | `diff(before, after, host)` (pure), its text (`render`) and the `diff` subcommand | `diff is_empty render register` |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per area (`-legacy`, `-nix`, `-roles`; the compiler reads all of them) | — |
-| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`) | — |
+| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json`, `scope.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`; `scope.json`: the scope warning; `i18n.catalog` globs every `*.json`: no registry) | — |
 | `tests/` | pytest: the CLI against `tests/fixtures/graph.json`, the schema (`test_graph_schema.py` with `minischema.py`), i18n, the diff (`test_diff.py`) | — |
 | `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
 
@@ -79,6 +80,19 @@ parallel never picks the same name or edits the same lines.
 - **The CLI** knows the new kinds through `source_text` (sources `nix`, `set` with
   `role`/`attr`, `role`), `nodes` (role parts are cuttable nodes) and `_conformance`
   (the legacy line).
+- **Scope × `spec`** (not wired yet: `ariadne/scope.py` is pure and stands alone). Where
+  `spec` has planned an edit and before it writes (after the checks of SPEC §1.4, on the
+  graph it evaluated first), call `scope.wide_effect(doc, {"op", "target", "args"},
+  here)`; a result goes, with `"message": scope.message(w)`, in the output's
+  `warnings` list (a new field of the `spec` JSON; in a batch one entry per edit, each
+  with its `index`, all computed on the graph from before the batch). Without `--json`,
+  print the message as a warning line. It never blocks: `--yes` still writes. `here`
+  comes from a new `--here TARGET` option (and an optional `"here"` key in a batch
+  entry); without it, pass None. `owners()` is where #9 (who owns a set) plugs in; it
+  returns `[]` until the graph has that field. The replica of reachability in
+  `scope.py` follows `walk.nix`, `diagnose` (resolve.nix) and `roleSets` (roles.nix):
+  a change there needs the same change there, and `tests/test_scope.py` checks it
+  against the fixtures and, with nix, against the compiler on edited fixture repos.
 
 ## 4. Ops and what builds on them
 

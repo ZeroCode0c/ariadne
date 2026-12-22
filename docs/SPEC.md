@@ -361,6 +361,59 @@ written). `statuses` has one entry per edit, in order: `"changed"`, or `"already
 (only with `--idempotent`). An empty batch, or one whose edits all cancel out, writes nothing and
 does not evaluate again (`written: false`, `reverted: false`).
 
+**Scope of an edit (`graph_wide_effect`).** A shared file changes every machine that
+reads it. Before writing, `spec` (and each edit of `spec batch`) computes which
+**destinations** the edit changes and warns when there are two or more. A destination
+is `host:H` (the machine's system and everything its host file gives its users) or
+`user:U@H` (what U brings themselves on H); a user whose result changes through a set
+the host's own tree reaches counts under `host:H`, as in `sets[S].used_by` with such a
+user folded into the host. It fires only for
+
+| Target | Ops |
+|---|---|
+| `set:S` | `off`, `detach`, `unset`, `remove` |
+| `user:U` (read on every host that has U) | `detach`, `remove` |
+
+`host:H` and `user:U@H` are one destination each and never warn; additive ops
+(`set`, `add`, `attach`, `on`) never warn. "Changes" is computed from the graph, never
+guessed: a destination's `on` nodes before and after the edit (the rules of §2.3 on its
+`use`, `off`, sets and role parts) and each of its slot values (from its `layers`: a
+`single` slot changes when the edited layer wins and the nearest remaining layers do not
+give the same value; a `union` slot when its items change). A destination that already
+cuts the node, or whose own file already decides the slot, is not affected. The
+warning, in the `spec` JSON's `warnings` (a batch: one per edit, with its `index`):
+
+```json
+{"code": "graph_wide_effect", "op": {"op", "target", "args"}, "here": "host:H" | null,
+ "affects": ["host:desktop", "user:alice@laptop"],
+ "alternative": [{"op": "off", "target": "user:alice@laptop", "args": ["tui"]}],
+ "unmatched": [{"target": "host:desktop", "reason": "union"}],
+ "message_key": "scope.graph_wide_effect", "params": {"op", "target", "what", "n", "affects", "here"},
+ "message": "…"}
+```
+
+- `affects`: every destination whose result changes, sorted.
+- `alternative`: edits in `spec`'s own op format (ready for `spec batch`) that give an
+  affected destination the same result in its **own** file and change no other one:
+  `off NODE` there for `off`/`detach`, `set P.S VALUE` there (VALUE the TOML literal of
+  the value the slot would get) for `unset`/`remove`; for a user-scope slot under
+  `host:H`, one `set` per user on H whose value changes. Only an edit checked to give
+  exactly that result is offered. With `--here TARGET` (`host:H` or `user:U@H`, the
+  destination the caller is on) only the edits for `here` are listed ("do it only
+  here"); for `user:U@H` that includes the host's edit when the host brings the set,
+  for `host:H` every edit on that machine. Without it, the edits for every destination.
+- `unmatched`: affected destinations with no such edit, and why (`reason`, English):
+  `union` (a `union` list cannot lose an item from a nearer file: every layer adds),
+  `unpredictable` (the slot would be left without a value, or in a conflict),
+  `user_scope` (the cut would be a user's cut of a node without a home half),
+  `not_equal` (cutting the node there would also switch off what arrives by another path).
+- `message_key`/`params` name the text in the CLI's catalogs (`scope.json`); `message`
+  is it in the current language. Without `--json` it is printed as a warning line.
+
+It is a warning: without `--yes` it comes with the diff, and `--yes` still writes (the
+caller decides; nixctl asks first). Who owns a set (to ask them) is not in the graph yet;
+when it is, the warning gains `owners`.
+
 ### 1.5 Editing TOML (`ariadne/tomledit.py`)
 
 Spec files are small and hand-written, so edits keep their comments and layout:

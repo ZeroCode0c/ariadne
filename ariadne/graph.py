@@ -136,12 +136,17 @@ def source_text(src: dict) -> str:
     if kind == "nix":
         return t("graph.src.nix", attr=src.get("attr", "?"), file=_nix_where(src))
     via = " → ".join(src.get("via") or [src.get("set", "?")])
-    if kind == "role":
+    where = src.get("attached_in", "?")
+    # Written only in the Nix spec: the attribute and where (SPEC §2.6).
+    nix = t("graph.src.nix_suffix", attr=src["attr"], where=_nix_where(src)) if src.get("attr") else ""
+    if kind == "role":  # read from the holders of a role (SPEC §2.7)
         return t("graph.src.role", role=src.get("role", "?"), slot=src.get("slot") or t("graph.src.role_name"),
-                 hosts=", ".join(src.get("hosts") or []) or "-", via=via, file=src.get("attached_in", "?"))
-    if src.get("attr"):
-        return t("graph.src.set_nix", via=via, file=src.get("attached_in", "?"), attr=src["attr"], where=_nix_where(src))
-    return t("graph.src.set", via=via, file=src.get("attached_in", "?"))
+                 hosts=", ".join(src.get("hosts") or []) or "-", via=via, file=where) + nix
+    if src.get("role"):  # a value in a role's part
+        return t("graph.src.role_part", role=src["role"], via=via, file=where) + nix
+    if nix:
+        return t("graph.src.set_nix", via=via, file=where, attr=src["attr"], where=_nix_where(src))
+    return t("graph.src.set", via=via, file=where)
 
 
 def used_by(doc) -> dict:
@@ -210,8 +215,13 @@ def _conformance(doc) -> list[str]:
     if not c:
         return []
     kinds = ", ".join(f"{k} {n}" for k, n in sorted(c.get("by_kind", {}).items()))
-    return [t("graph.conformance", files=c["files"], in_primitives=c["in_primitives"], pending=c["pending"],
-              debt=c["debt"], kinds=kinds or "-")]
+    lines = [t("graph.conformance", files=c["files"], in_primitives=c["in_primitives"], pending=c["pending"],
+               debt=c["debt"], kinds=kinds or "-")]
+    # Legacy nodes (SPEC §2.2): only said when there are some, or files they are made of.
+    if c.get("legacy") or c.get("in_legacy"):
+        lines.append(t("graph.conformance_legacy", n=c.get("legacy", 0), legacy=c.get("legacy", 0),
+                       in_legacy=c.get("in_legacy", 0), debt=c.get("legacy_debt", 0)))
+    return lines
 
 
 def _suggestions(doc) -> list[str]:

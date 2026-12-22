@@ -83,24 +83,70 @@ in
         // lib.optionalAttrs (data ? use) { inherit (c) use; }
         // lib.optionalAttrs (data ? off) { inherit (c) off; }
         // lib.optionalAttrs (kind == "host" && usersOk) { inherit (data) users; }
-        // lib.optionalAttrs (kind == "set" && isString (data.description or null)) { inherit (data) description; };
+        // lib.optionalAttrs (kind == "set" && isString (data.description or null)) { inherit (data) description; }
+        # Roles (roles.nix) are checked on the merged data, like their TOML side.
+        // lib.optionalAttrs (kind == "host" && data ? take) { inherit (data) take; }
+        // lib.optionalAttrs (kind == "set") (lib.getAttrs (filter (k: data ? ${k}) [ "roles" "from" ]) data);
     };
 
   # Joins the TOML side of a file with the clean Nix side. A broken TOML value is kept
-  # as it is, so the usual checks report it against its file.
-  mergeFile = { kind, file, label, toml, nix, byName }:
+  # as it is, so the usual checks report it against its file. A role's part (roles.nix)
+  # joins the same way, one level down (`frame` its keys, `prefix` its place).
+  mergeFile = { kind, file, label, toml, nix, byName, frame ? fileKinds.${kind}.frame, prefix ? "" }:
     if nix == null then { data = toml; errors = [ ]; conflicts = [ ]; }
     else
       let
-        frame = fileKinds.${kind}.frame;
-        lists = filter (k: k != "description") frame;
+        # Frame keys that take one value, and those that are tables (roles.nix): `take`
+        # and `from` join key by key at that depth, `roles` part by part.
+        scalars = [ "description" "many" ];
+        tableKeys = { take = 1; from = 2; };
+        lists = filter (k: !(elem k scalars) && !(tableKeys ? ${k}) && k != "roles") frame;
         listOf = k:
           if !(toml ? ${k}) then nix.${k}
           else if !(nix ? ${k}) || !(isNameList toml.${k}) then toml.${k}
           else lib.unique (toml.${k} ++ nix.${k});
-        framePart = lib.genAttrs (filter (k: toml ? ${k} || nix ? ${k}) lists) listOf
-          // lib.optionalAttrs (toml ? description || nix ? description) { description = toml.description or nix.description; };
-        descConflict = kind == "set" && toml ? description && nix ? description && toml.description != nix.description;
+        keyConflict = ref: t: n: err "source_conflict" file (M "compiler.nix.key_conflict" {
+          ref = "${prefix}${ref}"; inherit file; toml = toJSON t; where = label; nix = toJSON n;
+        });
+        scalarOf = k: {
+          value = toml.${k} or nix.${k};
+          errors = lib.optional (toml ? ${k} && nix ? ${k} && toml.${k} != nix.${k}) (
+            if k == "description" && kind == "set" && prefix == "" then
+              err "source_conflict" file (M "compiler.nix.description_conflict" {
+                set = lib.removeSuffix ".toml" (baseNameOf file); inherit file; where = label;
+              })
+            else keyConflict k toml.${k} nix.${k});
+        };
+        tableOf' = k:
+          let
+            t = toml.${k} or { }; n = nix.${k} or { };
+            leaves = depth: x: path:
+              if depth == 0 || !(isAttrs x) then [ { inherit path; value = x; } ]
+              else concatMap (a: leaves (depth - 1) x.${a} (path ++ [ a ])) (attrNames x);
+            clash = filter (l: lib.hasAttrByPath l.path t && lib.attrByPath l.path null t != l.value) (leaves tableKeys.${k} n [ ]);
+          in
+          if !(isAttrs t) || !(isAttrs n) then { value = if toml ? ${k} then t else n; errors = [ ]; }
+          else {
+            value = lib.recursiveUpdateUntil (path: _: _: builtins.length path >= tableKeys.${k}) n t;
+            errors = map (l: keyConflict (lib.concatStringsSep "." ([ k ] ++ l.path)) (lib.attrByPath l.path null t) l.value) clash;
+          };
+        rolesOf =
+          let t = toml.roles or { }; n = nix.roles or { }; in
+          if !(isAttrs t) || !(isAttrs n) then { value = if toml ? roles then t else n; errors = [ ]; }
+          else
+            let
+              both = filter (r: n ? ${r} && isAttrs t.${r} && isAttrs n.${r}) (attrNames t);
+              parts = lib.genAttrs both (r: mergeFile {
+                inherit kind file label byName; toml = t.${r}; nix = n.${r};
+                frame = [ "use" "description" "many" "from" ]; prefix = "${prefix}roles.${r}.";
+              });
+            in {
+              value = n // t // lib.mapAttrs (_: x: x.data) parts;
+              errors = concatMap (r: parts.${r}.errors) both;
+            };
+        framePart = lib.genAttrs (filter (k: toml ? ${k} || nix ? ${k}) lists) listOf;
+        others = lib.genAttrs (filter (k: !(elem k lists) && (toml ? ${k} || nix ? ${k})) frame)
+          (k: if elem k scalars then scalarOf k else if k == "roles" then rolesOf else tableOf' k);
         ownT = removeAttrs toml frame;
         ownN = removeAttrs nix frame;
         slotOf = np: h:
@@ -110,16 +156,16 @@ in
           else {
             value = t;
             conflict = err "source_conflict" file (M "compiler.nix.conflict" {
-              ref = "${np}.${h}"; inherit file; toml = toJSON t; where = label; nix = toJSON n;
+              ref = "${prefix}${np}.${h}"; inherit file; toml = toJSON t; where = label; nix = toJSON n;
             });
           };
         tableOf = np:
           if !(ownN ? ${np}) then { value = ownT.${np}; }
           else if !(ownT ? ${np}) then { value = ownN.${np}; }
-          else if !(isAttrs ownT.${np}) then { value = ownT.${np}; }
+          else if !(isAttrs ownT.${np}) || !(byName ? ${np}) then { value = ownT.${np}; }
           else
             let
-              both = filter (h: ownN.${np} ? ${h}) (attrNames ownT.${np});
+              both = filter (h: ownN.${np} ? ${h} && byName.${np}.slots ? ${h}) (attrNames ownT.${np});
               joined = lib.genAttrs both (slotOf np);
             in {
               value = ownN.${np} // ownT.${np} // lib.mapAttrs (_: x: x.value) joined;
@@ -128,11 +174,8 @@ in
         tables = lib.genAttrs (lib.unique (attrNames ownT ++ attrNames ownN)) tableOf;
         conflicts = concatMap (np: tables.${np}.conflicts or [ ]) (attrNames tables);
       in {
-        data = lib.mapAttrs (_: x: x.value) tables // framePart;
-        errors = map (c: c.error) conflicts
-          ++ lib.optional descConflict (err "source_conflict" file (M "compiler.nix.description_conflict" {
-            set = lib.removeSuffix ".toml" (baseNameOf file); inherit file; where = label;
-          }));
+        data = lib.mapAttrs (_: x: x.value) tables // framePart // lib.mapAttrs (_: x: x.value) others;
+        errors = map (c: c.error) conflicts ++ concatMap (k: others.${k}.errors) (attrNames others);
         conflicts = map (c: c.ref) conflicts;
       };
 
@@ -180,7 +223,11 @@ in
       prims = filter (p: p ? name) catalog;
       byName = lib.listToAttrs (map (p: lib.nameValuePair p.name p) prims);
       ms = mergeSets { inherit catalog; sets = given.sets or { }; spec = sp; };
-      nodes = nodesOf catalog // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) ms.sets;
+      # Role parts (`<set>/<role>`, roles.nix) are nodes too: a host may cut one.
+      parts = lib.listToAttrs (concatMap (s: let rs = ms.sets.${s}.roles or { }; in
+        lib.optionals (isAttrs rs) (map (r: lib.nameValuePair "${s}/${r}" { node = "set"; role = r; set = s; use = [ ]; off = [ ]; }) (attrNames rs))
+      ) (attrNames ms.sets));
+      nodes = nodesOf catalog // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) ms.sets // parts;
       whereFor = user: k: { host = "hosts.${host}"; user = "users.${user}"; "user@host" = "users.${user}.on.${host}"; }.${k};
       onlyUser = let us = attrNames given.users; in if builtins.length us == 1 then builtins.head us else "<user>";
       side = { kind, file, attr, pos, raw, toml, user ? onlyUser }:
@@ -267,7 +314,7 @@ in
       line = if o.pos != null then o.pos.line else null;
       use = o.nix.use or [ ];
       off = o.nix.off or [ ];
-      values = removeAttrs o.nix [ "use" "off" "users" "description" ];
+      values = removeAttrs o.nix [ "use" "off" "users" "description" "take" "roles" "from" ];
     } // lib.optionalAttrs (o.nix ? users) { inherit (o.nix) users; };
   };
 

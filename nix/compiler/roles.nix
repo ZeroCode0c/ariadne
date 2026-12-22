@@ -18,23 +18,28 @@
 let
   inherit (builtins) attrNames concatMap elem filter head isAttrs isBool isString length;
   inherit (self) M fileOf setFile err warn names isNameList nameList checkFile diagnose load
-    rolePart roleHostsData roleTakes roleSpec roleSets roleView roleHolders;
+    rolePart roleHostsData roleHostsWith roleTakes roleSpec roleSets roleView roleHolders
+    specTree mergeSources nixSpec specSets nixPath posIn;
   sorted = lib.sort (a: b: a < b);
 in
 {
   # The node of a role's part.
   rolePart = s: r: "${s}/${r}";
 
-  # Every host with a host file under `root`, by name: its spec as `load` reads it.
-  roleHostsData =
+  # Every host with a host file under `root` or an entry in the Nix spec `sp` (SPEC
+  # §2.6), by name: its spec with both sources merged (what `diagnose` reads for it).
+  # A host that exists only in Nix holds roles like any other.
+  roleHostsWith = sp:
     let
       dir = dirOf (dirOf (fileOf { host = "x"; } "host"));
       full = root + "/${dir}";
-      found = if builtins.pathExists full
+      onDisk = if builtins.pathExists full
         then attrNames (lib.filterAttrs (h: t: t == "directory" && builtins.pathExists (root + "/${fileOf { host = h; } "host"}")) (builtins.readDir full))
         else [ ];
+      inNix = attrNames (specTree sp).hosts;
     in
-    lib.genAttrs found (h: (load h).hostData);
+    lib.genAttrs (lib.unique (onDisk ++ inNix)) (h: (mergeSources ((load h) // { spec = sp; })).hostData);
+  roleHostsData = roleHostsWith nixSpec;
 
   # A host's `take`, read leniently (checked in roleView): { <set> = [ <role> … ]; }.
   roleTakes = hostData:
@@ -177,8 +182,23 @@ in
   # What roles mean for one host: the layers they give a slot (`layers reached np h`),
   # the roles it holds, its errors and warnings. `others` = { <host> = hostData; } with
   # this host's own.
-  roleView = { catalog, host, hostData, byName, cs, sets, others, hostTree, isOn, perUser, hostFile }:
+  roleView = { catalog, host, hostData, byName, cs, sets, others, hostTree, isOn, perUser, hostFile, origins ? { } }:
     let
+      # Where a part of a set is written when it comes from the Nix spec only (nixspec.nix):
+      # `{ attr; path; line; }` to add to a layer's source, else `{ }`.
+      nixAt = s: keys:
+        let
+          o = origins.${s} or null;
+          inNix = o != null && o.nix != null && lib.hasAttrByPath keys o.nix;
+          inToml = o != null && lib.hasAttrByPath keys (o.toml or { });
+          p = posIn (lib.attrByPath (lib.init keys) null (if o != null then o.raw else null)) (lib.last keys);
+          at = if p != null then p else o.pos;
+        in
+        lib.optionalAttrs (inNix && !inToml) {
+          attr = lib.concatStringsSep "." ([ "sets" s ] ++ keys);
+          path = if at != null then at.path else nixPath;
+          line = if at != null then at.line else null;
+        };
       spec = cs.roles;
       takes = roleTakes hostData;
       rawTake = hostData.take or { };
@@ -233,7 +253,8 @@ in
             let x = spec.nodes.${n}; vals = spec.sets.${x.set}.roles.${x.role}.values.${np} or { }; in
             lib.optional (vals ? ${h}) {
               level = 1; value = vals.${h}; set = n;
-              source = { kind = "set"; set = x.set; role = x.role; via = reached.${n}.via; attached_in = reached.${n}.file; path = setFile x.set; };
+              source = { kind = "set"; set = x.set; role = x.role; via = reached.${n}.via; attached_in = reached.${n}.file; path = setFile x.set; }
+                // nixAt x.set [ "roles" x.role np h ];
             }
           ) (filter (n: spec.nodes ? ${n}) (attrNames reached));
           reads = concatMap (e:
@@ -241,7 +262,8 @@ in
             lib.optional (r.status == "ok") {
               level = 1; inherit (r) value; set = e.node;
               source = { kind = "role"; set = e.set; role = e.role; hosts = r.hs; slot = if e.slot == null then null else e.slot.ref;
-                         via = reached.${e.node}.via; attached_in = reached.${e.node}.file; path = e.file; };
+                         via = reached.${e.node}.via; attached_in = reached.${e.node}.file; path = e.file; }
+                // nixAt e.set ((if e.part == null then [ ] else [ "roles" e.part ]) ++ [ "from" e.np e.h ]);
             }
           ) (filter (e: e.np == np && e.h == h && reached ? ${e.node}) spec.entries);
         in partValues ++ reads;
@@ -266,12 +288,12 @@ in
       warnings = deadTakes;
     };
 
-  # Who holds each role, over every host with a host file: { <set>.<role> = [ <host> … ]; }.
+  # Who holds each role, over every host (TOML or Nix): { <set>.<role> = [ <host> … ]; }.
   roleHolders = catalog:
     let
       others = roleHostsData;
-      held = lib.mapAttrs (h: d: (diagnose { inherit catalog others; host = h; hostData = d; users = { }; sets = self.setData; }).detail.roles.held) others;
-      declared = lib.filterAttrs (_: d: isAttrs (d.roles or null)) self.setData;
+      held = lib.mapAttrs (h: d: (diagnose { inherit catalog others; host = h; hostData = d; users = { }; sets = specSets.sets; }).detail.roles.held) others;
+      declared = lib.filterAttrs (_: d: isAttrs (d.roles or null)) specSets.sets;
     in
     lib.mapAttrs (s: d: lib.mapAttrs (r: _: sorted (filter (h: elem { set = s; role = r; } held.${h}) (attrNames others))) d.roles) declared;
 }

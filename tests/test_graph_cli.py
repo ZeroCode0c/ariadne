@@ -505,3 +505,55 @@ def test_a_role_part_is_a_node_the_cli_can_cut():
     doc["sets"]["studio"]["roles"] = {"server": {"many": False, "description": "", "use": [], "values": {}, "from": {}}}
     assert graph.nodes(doc)["studio/server"] == ("role", None)
     assert "studio/server" not in graph.nodes(DOC)
+
+
+# --- wave 1 together: legacy in the summary, every source kind explained ----------------
+
+def test_conformance_summary_shows_legacy_nodes(repo, monkeypatch):
+    doc = copy.deepcopy(DOC)
+    doc["conformance"] = {"files": 9, "in_primitives": 5, "in_legacy": 2, "pending": 2, "debt": 2,
+                          "by_kind": {"glue": 1, "program": 1}, "legacy": 1, "legacy_debt": 14}
+    monkeypatch.setattr(graph, "load", lambda cfg: doc)
+    _, out = ariadne("check")
+    assert "Legacy: 1 node mounted as it is (2 of the module files), debt 14 lines of code" in out
+    doc["conformance"].update(legacy=0, in_legacy=0, legacy_debt=0)
+    _, out = ariadne("check")
+    assert "Legacy" not in out  # nothing legacy: the line is not there
+
+
+@pytest.mark.parametrize("src,text", [
+    ({"kind": "default"}, "default"),
+    ({"kind": "file", "path": "hosts/desktop/host.toml"}, "hosts/desktop/host.toml"),
+    ({"kind": "nix", "path": "spec.nix", "line": 4, "attr": "hosts.desktop.engine.x"},
+     "hosts.desktop.engine.x in the Nix spec (spec.nix:4)"),
+    ({"kind": "set", "set": "studio", "via": ["studio"], "attached_in": "hosts/desktop/host.toml", "path": "sets/studio.toml"},
+     "set studio (attached in hosts/desktop/host.toml)"),
+    ({"kind": "set", "set": "studio", "via": ["studio"], "attached_in": "hosts/desktop/host.toml",
+      "path": "spec.nix", "line": 9, "attr": "sets.studio.engine.extra"},
+     "set studio (attached in hosts/desktop/host.toml), sets.studio.engine.extra in the Nix spec (spec.nix:9)"),
+    ({"kind": "set", "set": "watch", "role": "server", "via": ["watch"], "attached_in": "hosts/laptop/host.toml",
+      "path": "sets/watch.toml"},
+     "role server's part of set watch (attached in hosts/laptop/host.toml)"),
+    ({"kind": "set", "set": "watch", "role": "server", "via": ["watch"], "attached_in": "hosts/laptop/host.toml",
+      "path": "spec.nix", "line": 12, "attr": "sets.watch.roles.server.beacon.port"},
+     "role server's part of set watch (attached in hosts/laptop/host.toml), sets.watch.roles.server.beacon.port in the Nix spec (spec.nix:12)"),
+    ({"kind": "role", "set": "watch", "role": "server", "hosts": ["nas"], "slot": "beacon.port", "via": ["watch"],
+      "attached_in": "hosts/tv/host.toml", "path": "spec.nix", "line": 7, "attr": "sets.watch.from.viewer.port"},
+     "role server (nas), its beacon.port, from set watch (attached in hosts/tv/host.toml), "
+     "sets.watch.from.viewer.port in the Nix spec (spec.nix:7)"),
+])
+def test_every_source_kind_has_a_text(src, text):
+    from ariadne import i18n
+    i18n.set_lang("en")
+    assert graph.source_text(src) == text
+
+
+def test_every_source_kind_has_a_text_in_spanish():
+    from ariadne import i18n
+    i18n.set_lang("es")
+    try:
+        part = {"kind": "set", "set": "watch", "role": "server", "via": ["watch"], "attached_in": "h", "path": "x.nix",
+                "line": 1, "attr": "sets.watch.roles.server.beacon.port"}
+        assert "rol server" in graph.source_text(part) and "especificación en Nix (x.nix:1)" in graph.source_text(part)
+    finally:
+        i18n.set_lang("en")

@@ -95,6 +95,10 @@
   "graph.op_off": "corta un nodo, a cualquier profundidad, para un equipo, un usuario o un conjunto",
   "graph.op_on": "deshace un corte",
   "graph.conformance": "Conformidad: {in_primitives} de {files} archivos de módulos son primitivas; {pending} pendientes ({kinds}), deuda {debt} (solo puede bajar).",
+  "graph.conformance_legacy": {
+    "one": "Heredado: {legacy} nodo montado tal cual ({in_legacy} de los archivos de módulos), deuda {debt} líneas de código (solo puede bajar).",
+    "other": "Heredado: {legacy} nodos montados tal cual ({in_legacy} de los archivos de módulos), deuda {debt} líneas de código (solo puede bajar)."
+  },
   "graph.op_batch": "aplica varias ediciones leídas como JSON por la entrada estándar, con una sola evaluación",
   "graph.cannot_write": "No se pudo escribir {path}: {error}. Todos los archivos vuelven a estar como estaban.",
   "graph.batch_not_json": "El lote de la entrada estándar no es JSON: {error}",
@@ -108,5 +112,7 @@
   "graph.batch_written": "Escrito: {paths}. La configuración sigue compilando.",
   "graph.src.nix": "{attr} en la especificación en Nix ({file})",
   "graph.src.set_nix": "conjunto {via} (puesto en {file}), {attr} en la especificación en Nix ({where})",
-  "graph.from_nix": "{what} viene de la especificación en Nix ({attr}, {file}): edítalo allí; ariadne spec solo escribe TOML."
+  "graph.from_nix": "{what} viene de la especificación en Nix ({attr}, {file}): edítalo allí; ariadne spec solo escribe TOML.",
+  "graph.src.nix_suffix": ", {attr} en la especificación en Nix ({where})",
+  "graph.src.role_part": "la parte del rol {role} del conjunto {via} (puesto en {file})"
 }

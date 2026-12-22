@@ -9,5 +9,6 @@
   "compiler.nix.description_conflict": "set `{set}` has one description in {file} and another in {where}\n  = help: keep it in only one of them",
   "compiler.nix.no_host_file": "neither {file} nor `{attr}` in the Nix spec exists: each host declares its users and its slot values in one of them",
   "compiler.nix.no_user_file": "{file} hosts `{user}`, but neither {missing} nor `{attr}` in the Nix spec exists",
-  "compiler.code.source_conflict": "source_conflict"
+  "compiler.code.source_conflict": "source_conflict",
+  "compiler.nix.key_conflict": "`{ref}` is {toml} in {file} and {nix} in {where}: both are the same level and it takes one value\n  = help: keep it in only one of them"
 }

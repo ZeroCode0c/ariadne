@@ -740,7 +740,76 @@ let
   evalHost = h: (lib.evalModules { modules = [ (R.nixos h)
     { options.out = lib.mkOption { type = types.str; default = "off"; }; options.served = lib.mkOption { type = types.str; default = "off"; }; }
     { options.warnings = lib.mkOption { type = types.listOf types.str; default = [ ]; }; } ]; }).config;
-  repoTests = nixRepoTests ++ [
+  # Wave 1 together (roles × Nix spec × legacy). The watch set of repo-roles written in
+  # Nix, for a repo whose hosts are only in Nix.
+  watchNix = {
+    use = [ "viewer" ];
+    from.viewer = { server.role = "server"; port = { role = "server"; slot = "beacon.port"; }; };
+    roles.server = { use = [ "beacon" ]; beacon.port = 7100; from.beacon.viewers.role = "viewer"; };
+    roles.viewer.many = true;
+  };
+  rolePrims = [ ./repo-roles/modules/beacon ./repo-roles/modules/viewer ];
+  # Hosts nas (the server) and tv (a viewer) exist only in the Nix spec.
+  NO = mkWith { root = ./nix-only; primitives = rolePrims; spec = {
+    hosts.nas = { users = [ ]; use = [ "watch" ]; take.watch = "server"; };
+    hosts.tv = { users = [ ]; use = [ "watch" ]; take.watch = "viewer"; };
+    sets.watch = watchNix;
+  }; } "en";
+  # repo-roles on disk, plus a host only in Nix that also takes the single role server.
+  NR = extra: mkWith ({ root = ./repo-roles; primitives = rolePrims; } // extra) "en";
+  nasToo = NR { spec.hosts.nas = { users = [ ]; use = [ "watch" ]; take.watch = "server"; }; };
+  # repo-roles with desktop's legacy node from ../repo, used in the server role's part.
+  RL = spec: mkWith { root = ./repo-roles; primitives = rolePrims ++ [ ./repo/hosts/desktop ]; inherit spec; } "en";
+  codesOf = c: h: map (e: e.code) (c.diagnose (c.load h)).errors;
+  wave1Tests = [
+    { name = "roles × nix: a host only in the Nix spec holds a role, and the others read it";
+      ok = let d = NO.diagnose (NO.load "tv"); in
+        d.errors == [ ] && d.host.viewer.server == "nas" && d.host.viewer.port == 7100; }
+    { name = "roles × nix: the holder gets its part (values and reads) from a Nix set";
+      ok = let d = NO.diagnose (NO.load "nas"); in d.errors == [ ] && lib.elem "beacon" d.on && d.host.beacon.viewers == [ "tv" ]; }
+    { name = "roles × nix: the graph lists Nix-only holders";
+      ok = (NO.graph [ "tv" ]).roles == { watch = { server = [ "nas" ]; viewer = [ "tv" ]; }; }; }
+    { name = "roles × nix: a read and a part value written in Nix say the attribute";
+      ok = let
+          g = NO.graph [ "nas" "tv" ];
+          win = r: (lib.findFirst (x: x.wins) null r.layers).source;
+          read = win g.hosts.tv.values.viewer.port;
+          part = win g.hosts.nas.values.beacon.port;
+        in read.kind == "role" && read.attr == "sets.watch.from.viewer.port" && builtins.isInt read.line && read.hosts == [ "nas" ]
+          && part.kind == "set" && part.role == "server" && part.attr == "sets.watch.roles.server.beacon.port" && builtins.isInt part.line; }
+    { name = "roles × nix: a Nix-only holder is seen by the TOML hosts (two holders of a single role)";
+      ok = (nasToo.graph [ "media-box" ]).roles.watch.server == [ "laptop" "nas" ]
+        && lib.elem "role_ambiguous" (codesOf nasToo "media-box") && lib.elem "role_ambiguous" (codesOf nasToo "nas"); }
+    { name = "roles × nix: take joins by set; the same set taken differently is source_conflict";
+      ok = codesOf (NR { spec.hosts.desktop.take.other = "x"; }) "desktop" == [ "unknown" ]
+        && lib.elem "source_conflict" (codesOf (NR { spec.hosts.laptop.take.watch = "viewer"; }) "laptop")
+        && codesOf (NR { spec.hosts.laptop.take.watch = [ "server" "viewer" ]; }) "laptop" == [ ]; }
+    { name = "roles × nix: a role written in Nix joins the TOML set's roles part by part; one value both give differently is source_conflict";
+      ok = let c = NR { spec.sets.watch.roles.extra.description = "x"; }; in
+        (c.graph [ "laptop" ]).sets.watch.roles ? extra && codesOf c "laptop" == [ ]
+        && lib.elem "source_conflict" (codesOf (NR { spec.sets.watch.roles.viewer.many = false; }) "laptop"); }
+    { name = "roles × nix: a role part can be cut from the Nix spec";
+      ok = let d = (NR { spec.hosts.laptop.off = [ "watch/server" ]; }).diagnose ((NR { spec.hosts.laptop.off = [ "watch/server" ]; }).load "laptop"); in
+        !(lib.elem "beacon" d.on) && lib.any (e: e.code == "role_missing") d.errors; }
+    { name = "legacy × nix: a legacy node used from the Nix spec mounts on its host";
+      ok = let c = withLegacy { spec.hosts.desktop.use = [ "desktop-local" ]; }; d = c.diagnose (c.load "desktop"); in
+        d.errors == [ ] && lib.elem "desktop-local" d.on; }
+    { name = "legacy × nix: used from the Nix spec on another host is legacy_host";
+      ok = lib.elem "legacy_host" (codesOf (withLegacy { spec.hosts.laptop.use = [ "desktop-local" ]; }) "laptop"); }
+    { name = "legacy × roles: a legacy node in a role's part is allowed, and checked against its holders";
+      ok = let
+          c = RL { sets.watch.roles.server.use = [ "desktop-local" ]; };
+          e = lib.findFirst (x: x.code == "legacy_host") null (c.diagnose (c.load "laptop")).errors;
+        in e != null && e.file == "hosts/laptop/host.toml" && lib.hasInfix "watch/server" e.message
+          && codesOf c "desktop" == [ ] && !(lib.elem "desktop-local" (c.diagnose (c.load "desktop")).on); }
+    { name = "legacy × roles: on a holder in its legacyOf it mounts; cut, the error goes";
+      ok = let
+          c = RL { sets.watch.roles.server.use = [ "desktop-local" ]; hosts.laptop.off = [ "desktop-local" ]; };
+          moved = RL { sets.watch.roles.viewer.use = [ "desktop-local" ]; hosts.laptop.off = [ "desktop-local" ]; hosts.media-box.off = [ "desktop-local" ]; };
+          on = (c.diagnose (c.load "laptop")).on;
+        in codesOf c "laptop" == [ ] && lib.elem "beacon" on && !(lib.elem "desktop-local" on) && codesOf moved "desktop" == [ ] && lib.elem "desktop-local" (moved.diagnose (moved.load "desktop")).on; }
+  ];
+  repoTests = nixRepoTests ++ wave1Tests ++ [
     { name = "graph is JSON"; ok = (builtins.tryEval (builtins.toJSON graph)).success; }
     { name = "graph: schema, catalog, files"; ok = graph.schema == 1 && map (p: p.name) graph.catalog == [ "engine" "tui" ] && graph.files.host == "hosts/{host}/host.toml"; }
     { name = "graph: desktop compiles, with its sets"; ok = graph.hosts.desktop.ok && lib.sort (x: y: x < y) (map (s: s.name) graph.hosts.desktop.sets) == [ "base" "studio" ]; }

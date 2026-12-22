@@ -95,6 +95,10 @@
   "graph.op_off": "cut a node, at any depth, for a machine, a user or a set",
   "graph.op_on": "undo a cut",
   "graph.conformance": "Conformance: {in_primitives} of {files} module files are primitives; {pending} pending ({kinds}), debt {debt} (it can only go down).",
+  "graph.conformance_legacy": {
+    "one": "Legacy: {legacy} node mounted as it is ({in_legacy} of the module files), debt {debt} lines of code (it can only go down).",
+    "other": "Legacy: {legacy} nodes mounted as they are ({in_legacy} of the module files), debt {debt} lines of code (it can only go down)."
+  },
   "graph.op_batch": "apply several edits read as JSON from stdin, with one evaluation",
   "graph.cannot_write": "Could not write {path}: {error}. Every file is back as it was.",
   "graph.batch_not_json": "The batch on stdin is not JSON: {error}",
@@ -108,5 +112,7 @@
   "graph.batch_written": "Written: {paths}. The configuration still compiles.",
   "graph.src.nix": "{attr} in the Nix spec ({file})",
   "graph.src.set_nix": "set {via} (attached in {file}), {attr} in the Nix spec ({where})",
-  "graph.from_nix": "{what} comes from the Nix spec ({attr}, {file}): edit it there; ariadne spec writes only TOML."
+  "graph.from_nix": "{what} comes from the Nix spec ({attr}, {file}): edit it there; ariadne spec writes only TOML.",
+  "graph.src.nix_suffix": ", {attr} in the Nix spec ({where})",
+  "graph.src.role_part": "role {role}'s part of set {via} (attached in {file})"
 }

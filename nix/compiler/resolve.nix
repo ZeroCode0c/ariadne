@@ -6,7 +6,7 @@ let
   inherit (self) files M fileOf setFile fileKindOf err warn format names arrow isNameList
     isUnion nameList catalog leaks validateCatalog conformanceReport checkFile checkSets
     nodesOf walk sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose
-    resolve setData mergeSources nixLayers roleSets roleView roleHostsData;
+    resolve setData mergeSources nixLayers roleSets roleView roleHostsWith;
 in
 {
   sourceDefault = { kind = "default"; };
@@ -88,7 +88,8 @@ in
       roles = roleView {
         inherit catalog host hostData byName cs hostTree perUser hostFile;
         sets = setData;
-        others = (if others == null then roleHostsData else others) // { ${host} = hostData; };
+        origins = merged.origins.sets;
+        others = (if others == null then roleHostsWith spec else others) // { ${host} = hostData; };
         isOn = np: hostOn np || anyUserOn np;
       };
       setData = merged.sets;

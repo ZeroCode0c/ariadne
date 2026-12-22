@@ -51,8 +51,8 @@ let
   reserved = [ "users" "use" "off" "description" "host" "on" ];
 
   # ---------------------------------------------------------------------------
-  # Messages: nixctl's own catalogs (nixctl_lib/i18n/<lang>/compiler.json).
-  catalogs = ../../nixctl_lib/i18n;
+  # Messages: nixctl's own catalogs (ariadne/i18n/<lang>/compiler.json).
+  catalogs = ../../ariadne/i18n;
   readCatalog = code:
     let p = catalogs + "/${code}/compiler.json"; in
     if builtins.pathExists p then builtins.fromJSON (builtins.readFile p) else { };

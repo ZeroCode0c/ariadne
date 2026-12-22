@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from nixctl_lib import i18n
+from ariadne import i18n
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = (ROOT / "nix" / "compiler" / "default.nix").read_text()

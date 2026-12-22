@@ -13,8 +13,8 @@ import subprocess
 
 import pytest
 
-from nixctl_lib import graph
-from nixctl_lib.common import NixctlError
+from ariadne import graph
+from ariadne.common import NixctlError
 from test_graph_cli import DOC, as_json, config, nixctl, repo, with_error  # noqa: F401  (repo is a fixture)
 
 DESKTOP = "hosts/desktop/host.toml"

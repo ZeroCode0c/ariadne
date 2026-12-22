@@ -1,4 +1,4 @@
-r"""Message catalogs: nixctl_lib/i18n/<code>/<area>.json, merged per language.
+r"""Message catalogs: ariadne/i18n/<code>/<area>.json, merged per language.
 
 Each owner keeps its own file (state.json, actions.json, dots.json, core.json) so
 parts can be written in parallel. Keys are namespaced: "<area>.<key>".

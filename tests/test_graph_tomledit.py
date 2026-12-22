@@ -1,4 +1,4 @@
-"""nixctl_lib.tomledit (SPEC §15.5): edits keep comments and change exactly one thing.
+"""ariadne.tomledit (SPEC §15.5): edits keep comments and change exactly one thing.
 
 The property test is stateful: a model dict, random operations (seeded, so CI is
 deterministic) and, after every step, the file must parse to the model, keep every
@@ -10,8 +10,8 @@ import tomllib
 
 import pytest
 
-from nixctl_lib import tomledit
-from nixctl_lib.tomledit import TomlEditError, edit, parse_value
+from ariadne import tomledit
+from ariadne.tomledit import TomlEditError, edit, parse_value
 
 BASE = """\
 # Spec for this machine.

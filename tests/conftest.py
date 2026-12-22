@@ -20,7 +20,7 @@ def isolated_home(tmp_path, monkeypatch):
     for name in ("NIXCTL_REPO", "NIX_MENU_REPO", "NIXCTL_HOST", "NIXCTL_LANG"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LANG", "C")
-    from nixctl_lib import i18n
+    from ariadne import i18n
     i18n.set_lang(None)
     yield tmp_path
 

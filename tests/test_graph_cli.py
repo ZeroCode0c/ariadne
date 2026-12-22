@@ -1,4 +1,4 @@
-"""nixctl_lib.graph (SPEC §15): views, checks, explanations and guarded edits.
+"""ariadne.graph (SPEC §15): views, checks, explanations and guarded edits.
 
 tests/fixtures/graph.json is real compiler output for nix/compiler/tests/repo
 (regenerate it with tools/make-graph-fixture.sh). The flake is replaced by loaders
@@ -19,8 +19,8 @@ from pathlib import Path
 import pytest
 
 from conftest import load_fixture
-from nixctl_lib import cli, graph
-from nixctl_lib.common import Config, NixctlError
+from ariadne import cli, graph
+from ariadne.common import Config, NixctlError
 
 DOC = load_fixture("graph.json")
 REPO = Path(__file__).resolve().parent.parent / "nix" / "compiler" / "tests" / "repo"

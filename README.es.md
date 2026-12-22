@@ -6,7 +6,7 @@ Un compilador de configuración para flakes de NixOS, y una CLI sobre el grafo q
 
 Escribes una vez módulos generales (*primitivas*) y dices por máquina, por usuario y en
 *conjuntos* con nombre cuáles están encendidas y con qué valores (archivos de
-especificación TOML). Ariadne comprueba la especificación al evaluar el flake, la
+especificación en TOML, en Nix o en los dos). Ariadne comprueba la especificación al evaluar el flake, la
 convierte en módulos de NixOS y Home Manager, y publica un grafo de qué compone cada
 máquina y por qué. La CLI `ariadne` enseña ese grafo (`graph`, `check`, `explain`) y
 edita la especificación que hay detrás (`spec`), conservando un cambio solo si el flake

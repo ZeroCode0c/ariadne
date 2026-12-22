@@ -9,8 +9,8 @@ primitive, create a set or draw the atlas, read all of it first. If something yo
 want to do contradicts this document, either the change is badly framed or this
 document needs revising first; do not solve it with a quiet exception.
 
-The end (§10) says which parts are implemented and which are not. §11 to §13
-describe designs that are being implemented now.
+The end (§10) says which parts are implemented and which are not; §11 to §13 are
+the later additions (spec sources, legacy nodes, roles between machines).
 
 ---
 
@@ -53,9 +53,18 @@ These are independent axes and they never mix.
 | **Package** | A binary that is available, and nothing more | `jq`, `ripgrep` |
 | **Program** | A tool with its configuration | git, yazi, tmux, lazydocker |
 | **Service** | A process that runs by itself, with state and maybe ports or secrets | the docker engine, mpd, jellyfin |
+| **Setting** | A typed value that is not yes/no | graphics profile, keyboard layout, kernel |
+
+Two more kinds are never primitives of their own: they are **owned nodes**, declared
+by the primitive they come from (§2.2):
+
+| Kind | What it is | Examples |
+|---|---|---|
 | **Fragment** | What one primitive contributes *inside another* | lazydocker's aliases in zsh, a language in Neovim |
 | **Effect** | A script that changes state outside the store on activation | create `~/projects`, seed a theme cache |
-| **Setting** | A typed value that is not yes/no | graphics profile, keyboard layout, kernel |
+
+And one kind is the exception that admits the rules are not met yet: **`legacy`**,
+an existing per-machine module brought into the graph as one node (§12).
 
 **Rule:** a primitive has **exactly one kind**. If describing something takes two
 kinds ("it is a service and it also ships a TUI"), it is two primitives and,
@@ -114,13 +123,19 @@ for them (§8).
 
 ### 3.1 Who decides what: scopes
 
-Each slot declares who decides it:
+Each slot declares who decides it; the table says the file of its own where each is
+written:
 
 | Scope | Decided by | Where it is written | Example |
 |---|---|---|---|
 | `host` | the machine | `hosts/<H>/host.toml` | that the docker engine runs |
 | `user` | the user, on any machine | `users/<U>/user.toml` | their git identity |
 | `user@host` | the user, on one specific machine | `users/<U>/on/<H>.toml` | their music folder on desktop |
+
+That is the nearest place, not the only one. A set can give a value of any scope
+(machines and users alike put sets on), and a user's file for one machine,
+`on/<H>.toml`, can also give their `user` slots, for that machine only (it is
+nearer than their general file, §5).
 
 **The user is an abstraction of its own, not a detail of the machine.** What is
 theirs travels with them to any machine that hosts them. The machine says whom it
@@ -200,8 +215,8 @@ on needs it (a fragment without its origin, a primitive that requires another),
 that is an error saying who needs it and what the options are: cut the one that
 needs it too, or do not cut.
 
-Scope also limits cuts. A user can switch off the user-level things the machine
-gives them (their TUI, their aliases), but not a machine service: that is the
+Scope also limits cuts. A user can switch off what the machine gives them that has
+a user half (their TUI, their aliases), but not a machine service: that is the
 machine's decision.
 
 The exact rule works by **halves**: the machine switches system halves on and off;
@@ -222,6 +237,11 @@ half). The user does not decide the machine, so that switches nothing on: it is 
 set needs docker-engine and this machine does not have it; put it on the machine or
 put the set on the machine". A system service is never switched on because a user
 asked for it.
+
+The same holds for values: a user's own set may give host-scope slots, but the
+machine decides them, so those values must match what the machine already has (for
+a list, every item must be there). Otherwise it is an error, not a silent override
+in either direction.
 
 ## 5. Values: the nearest decides
 
@@ -318,9 +338,11 @@ remembering it. The checks come in three layers, from strongest to weakest:
    holds absolute paths under `/home/` (a repository path such as `modules/home/…`
    is not one).
 
-And a **conformance** check over the whole repository, not only over what has
-already been migrated: every module is part of a primitive or appears in an
-explicit list of pending modules with its intended kind. Modules that still branch
+And a **conformance** check, which the flake turns on by listing its module
+directories (`conformance.modules`; the intent is the whole repository, not only
+what has already been migrated): every module there is part of a primitive (or of
+a legacy node, §12) or appears in an explicit list of pending modules with its
+intended kind. Modules that still branch
 per machine are known, recorded debt; the debt is shown and **can only go down**. A
 new module that is not classified, or that branches per machine, is an error.
 
@@ -363,36 +385,26 @@ Mistakes this design exists to prevent:
 
 ## 10. Status
 
-Implemented (SPEC §2): everything in §2 to §8, except what is listed below.
-Primitives with slots and scopes; owned nodes (fragments and effects) hanging from
-their origin; `use` and `off` on machines, users and sets, with on-by-reachability
-and cuts at any depth; dependencies (`needs`); requirements; "the nearest decides",
-with deviations instead of warnings; suggestions (a node everyone cuts, an unused
-set); halves that do not see the machine or the user; read-only options; the name
-check; conformance of the whole repository with recorded debt; the published graph
-and `ariadne graph|check|explain|spec` (and `nixctl`, which wraps it), with
-`spec off|on` to cut and undo.
-
-Being implemented (proposed designs, §11 to §13; the SPEC is authoritative once
-each lands):
-
-1. **Spec sources** (§11): Nix as a source of spec values, merged with the TOML
-   files at the same level.
-2. **`legacy`** (§12): an existing per-machine module brought into the graph as a
-   listed, counted node, so that a configuration can be adopted before it is
-   migrated.
-3. **Roles between machines** (§13): roles inside sets (server and client), and
-   slots that read their value from the machine that takes a role.
+Implemented (SPEC §2): everything in §2 to §8 and §11 to §13, except what is listed
+below. Primitives with slots and scopes; owned nodes (fragments and effects) hanging
+from their origin; `use` and `off` on machines, users and sets, with
+on-by-reachability and cuts at any depth; dependencies (`needs`); requirements; "the
+nearest decides", with deviations instead of warnings; suggestions (a node everyone
+cuts, an unused set); halves that do not see the machine or the user; read-only
+options; the name check; conformance with recorded debt; the spec written in TOML,
+in Nix or in both (§11); legacy nodes (§12); roles between machines (§13); the
+published graph (schema 2, with a JSON Schema) and `ariadne graph|check|explain|spec`
+(and `nixctl`, which wraps it), with `spec off|on` to cut and undo.
 
 Pending:
 
-1. **The atlas** (§7): a viewer that reads the graph and edits with `ariadne spec`.
+1. **The atlas** (§7): a viewer that reads the graph and edits with `ariadne spec`,
+   drawing role edges (§13) apart from use edges.
 2. The suggestion to move a value everyone repeats into the set (§6).
-3. **Migrating** what is left on the pending list, starting with the highest debt.
+3. **Migrating** what is left on the pending list and in legacy nodes, starting
+   with the highest debt.
 
 ## 11. Spec sources: Nix and TOML
-
-> **Proposed — being implemented; the SPEC is authoritative once it lands.**
 
 The spec files are TOML because TOML is data: the CLI and the atlas can read it,
 edit it while keeping comments, and check the edit (SPEC §1.5). But some values
@@ -402,25 +414,33 @@ data in Nix should not have to rewrite it to adopt Ariadne.
 
 So the compiler also accepts a `spec` argument: a Nix attrset (or a file returning
 one) with **the same tree as the files**, `hosts.<H>`, `users.<U>` (with `on.<H>`)
-and `sets.<S>`, and the same frame keys. There is one vocabulary in both sources,
-so nothing new has to be learned and every rule of §4 and §5 applies unchanged.
+and `sets.<S>`, and the same frame keys, `take`, `roles` and `from` (§13) included.
+There is one vocabulary in both sources, so nothing new has to be learned and every
+rule of §4, §5 and §13 applies unchanged. A machine, a user or a set may live in
+either source or in both.
 
 A Nix entry and its TOML file are **the same level**, not two layers. If Nix were a
 layer above or below TOML, the order would become a hidden rule about which one
 "wins", and moving a value from one source to the other would change its meaning.
 Instead they are joined: lists of names (`use`, `off`, `users`) and `union` slots
-add up, and a `single` slot that both give with different values is an error
-(`source_conflict`), the same way two sets that disagree are a conflict (§5).
-Neither wins by position.
+add up, tables join key by key (a set in `take`, a role, a slot in `from`), and a
+value both give differently (a `single` slot, a set's description, the same key of
+`take`) is an error (`source_conflict`), the same way two sets that disagree are a
+conflict (§5). Neither wins by position.
 
-Every value keeps its source (the file, or the Nix attribute), so `explain` can
-still say where it came from. The CLI edits only TOML: Nix is code, and rewriting
-it safely is not possible in general. An edit to a value that comes from Nix is
-refused, pointing at the attribute to change by hand.
+The Nix side is checked like a file of its kind, on its own, so its mistakes are
+reported against the attribute and the line where they are written, not against a
+TOML file that may not exist. Every value keeps its source (the file, or the Nix
+attribute and line), so `explain` can still say where it came from. The graph says
+which sources are in use (`sources`), which file and which attribute make up each
+machine, user and set (`spec_files`), and what Nix gives each file (`nix_spec`).
+
+The CLI edits only TOML: Nix is code, and rewriting it safely is not possible in
+general. An edit that would change, repeat or remove what Nix decides is refused
+(`graph_from_nix`), pointing at the attribute to change by hand; what joins (a
+`union` item, a name in `use`) can still be added in TOML.
 
 ## 12. `legacy`: adopting before migrating
-
-> **Proposed — being implemented; the SPEC is authoritative once it lands.**
 
 A flake that adopts Ariadne usually has a body of modules that branch per machine,
 read `specialArgs` and break every rule of §3. Migrating all of it before anything
@@ -428,54 +448,79 @@ works is not realistic, and leaving it outside the compiler makes it invisible: 
 graph would describe only part of each machine, and the part it hides is the one
 that most needs attention.
 
-A **`legacy`** primitive wraps such existing modules (for example a machine's
-`hosts/desktop/config.nix`). It is mounted **without** the visibility rules of §8,
-because that is exactly what it cannot satisfy yet, but in exchange it is:
+A **`legacy`** primitive wraps such existing modules: its halves are the
+`nixos.nix` / `home.nix` of its directory, or the paths its declaration gives
+(`nixos = ./config.nix;` in `hosts/desktop/default.nix`). It is mounted **without**
+the visibility rules of §8 and without the name analysis, because that is exactly
+what it cannot satisfy yet, but in exchange it is:
 
-- **listed**: its files appear in the graph, in the catalog, with `kind: legacy`;
-- **counted**: its debt adds to conformance (§8), so it can only go down;
+- **listed**: it is a node of the graph like any other (on by reachability,
+  cuttable, and a cut legacy node mounts nothing), and its catalog entry has
+  `kind: legacy` with the files it is made of;
+- **counted**: its debt is the lines of code of those files. With conformance (§8),
+  each legacy node is recorded under `[legacy]` in the pending file, with its debt,
+  which can only go down; its files need no pending entry of their own;
 - **bounded**: it declares `legacyOf`, the machines it may be used on. A legacy node
   is per machine on purpose: it is the machine-specific code that has not yet been
   split into general primitives and slots, and it must not spread to other machines
-  as if it were general.
+  as if it were general. On anywhere else, whoever brings it, is an error
+  (`legacy_host`) in the file whose `use` brought it.
 
 It has no slots and owns no nodes (error `legacy_shape`): it is not an interface,
 only a container for what has not been designed yet. It is a kind on its own so that
 a reader of the graph always knows which parts follow the rules and which do not.
-The goal of each legacy node is to disappear.
+The goal of each legacy node is to disappear: carving a primitive out of it lowers
+its debt.
 
-This also covers the case §10 used to leave out, configuration local to a single
-machine: until it becomes general primitives, it is a legacy node bound to that
-machine.
+This also covers configuration local to a single machine, which earlier versions of
+this design left out: until it becomes general primitives, it is a legacy node bound
+to that machine. A legacy node may be used anywhere a node can, a set or a role's
+part (§13) included; `legacyOf` is checked against every machine it reaches.
 
 ## 13. Roles between machines
-
-> **Proposed — being implemented; the SPEC is authoritative once it lands.**
 
 Some configuration is a relationship, not a property of one machine: a syncplay
 server and its clients, an NFS server and the machines that mount it, a cache and
 the machines that pull from it. The client needs the server's address; the server
 may need to know its clients. Written by hand, the server's name is copied into
-every client, which is the copying of values §4 forbids, and the edge between the
-machines exists only in someone's memory.
+every client, which is the copying of values §4 forbids: moving the server means
+editing everyone, and nothing warns when two machines think they are the server or
+none is.
 
 A relationship belongs to an ecosystem, so it lives **inside the set**: a set
-declares **roles** (`[roles.server]`, `[roles.client]`), each with what it uses and
-the values it gives, like any set table. A machine that uses the set says which role
-it takes (`take = { media = "server" }` in its `host.toml`); one that uses the set without taking a
-role gets only the common part. A role is still a set: nothing new about
-reachability, cuts or "the nearest decides".
+declares **roles** (`[roles.server]`), each with its **part**, what the machines
+that **take** it get on top of the set's common part (`[take] watch = "server"` in
+their `host.toml`). A slot **reads** its value from whoever holds a role of the same
+set (`[from.viewer] port = { role = "server", slot = "beacon.port" }`): that
+machine's name, or one of its host-scope slots. Moving the server is one line. The
+exact form and the errors are in SPEC §2.7.
 
-Values that come from the other side are declared, not written: a slot can say
-`fromRole`, "my value is that slot on the machine that takes the server role in the
-same set" (or that machine's name). The compiler reads it from there, so the
-client's file never names the server, and renaming or replacing the server changes
-every client at once. The layer records the role it came from, so `explain` shows
-it.
+Why this way, and not another:
 
-The errors are the ones memory used to hide: a role someone reads and no machine
-takes (`role_missing`), and two machines taking a role declared single
-(`role_ambiguous`; a role declared `many` allows several). NixOS gets read-only
-`<namespace>.roles.<set>.<role>`, the list of machines in each role, and the graph
-gains the roles, so the atlas can draw these edges between machines as a kind of
-edge of its own, distinct from use edges.
+- **The set declares the read, not the primitive.** The primitive stays general
+  (§3): it knows nothing of sets or role names, and two sets can wire it
+  differently. What is read is one more set layer, so "the nearest decides" (§5)
+  and deviations (§6) apply unchanged; the machine can still decide another value.
+- **The part is a node below its set** (`watch/server`). Cuts work by path, as
+  always (§4.2): cutting the set or the part drops the role; cutting a member of the
+  part cuts just that member and keeps the role. A part only adds; it does not cut.
+- **What is read is the other machine's spec, not its configuration.** Each machine
+  builds on its own: the value comes from resolving the other machine's host file
+  with its sets, without evaluating its NixOS. A slot that a read writes cannot be
+  read in turn by another (`role_chain`), so there are no chains and no recursion.
+- **Roles belong to machines.** A user takes no roles; what they reach below a set
+  includes the parts their machine holds. A machine written only in Nix (§11) holds
+  roles like any other, and every machine sees it.
+- **Halves do not see roles.** There is no option listing who holds each role:
+  whatever a half needs reaches it through a slot, like everything else (§8), so no
+  module can branch on a role.
+- A role is held by one machine unless it says `many = true`; then it reads as a
+  list (the clients a server lets in), which may be empty, sorted by machine name.
+
+The errors are the ones memory used to hide: a single role someone reads and no
+machine holds (`role_missing`), a single role held by two machines
+(`role_ambiguous`, reported to every reader and every holder) and a read of what
+another read writes (`role_chain`). The graph lists who holds each role, per set and
+per machine, and every value read from a role records the role and the machines it
+came from, so `explain` shows it and the atlas can draw these edges between machines
+as a kind of their own, distinct from use edges.

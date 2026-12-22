@@ -1,15 +1,17 @@
 # Diseño del grafo de configuración
 
-[English](DESIGN.md) · **Español** — la versión en inglés incluye además los diseños en curso (§11–§13).
+[English](DESIGN.md) · **Español**
 
-Este documento explica **por qué** el grafo de configuración es como es. La SPEC
-(§1 y §2) dice qué hace cada comando y cada archivo; aquí está la filosofía que
+Este documento explica **por qué** el grafo de configuración es como es. La
+[SPEC](SPEC.md) (§1 y §2) dice qué hace cada comando y cada archivo; aquí está la filosofía que
 debe seguir cualquier cambio. Si vas a tocar el compilador, añadir una primitiva,
 crear un conjunto o dibujar el atlas, léelo entero primero. Si algo de lo que
 quieres hacer contradice este documento, el cambio está mal planteado o este
 documento necesita revisarse antes; no lo resuelvas con una excepción callada.
 
-Al final (§10) se dice qué parte está implementada y cuál no.
+Al final (§10) se dice qué parte está implementada y cuál no; §11 a §13 son lo
+añadido después (fuentes de la especificación, nodos heredados, roles entre
+máquinas).
 
 ---
 
@@ -52,9 +54,19 @@ Además puede **pertenecer** a cualquier número de conjuntos, que dicen para qu
 | **Paquete** | Un binario disponible y nada más | `jq`, `ripgrep` |
 | **Programa** | Una herramienta con su configuración | git, yazi, tmux, lazydocker |
 | **Servicio** | Un proceso que corre solo, con estado y quizá puertos o secretos | el motor de docker, mpd, jellyfin |
-| **Fragmento** | Lo que una primitiva aporta *dentro de otra* | los alias de lazydocker en zsh, un lenguaje en Neovim |
-| **Efecto** | Un script que cambia estado fuera del store al activar | crear `~/WS`, sembrar wallust |
 | **Ajuste** | Un valor tipado que no es sí/no | perfil gráfico, distribución de teclado, kernel |
+
+Hay dos tipos más que nunca son primitivas por sí solos: son **nodos propios**, que
+declara la primitiva de la que salen (§2.2):
+
+| Tipo | Qué es | Ejemplos |
+|---|---|---|
+| **Fragmento** | Lo que una primitiva aporta *dentro de otra* | los alias de lazydocker en zsh, un lenguaje en Neovim |
+| **Efecto** | Un script que cambia estado fuera del store al activar | crear `~/projects`, sembrar la caché de un tema |
+
+Y un tipo es la excepción que admite que las reglas aún no se cumplen:
+**`legacy`**, un módulo existente de una máquina metido en el grafo como un solo
+nodo (§12).
 
 **Regla:** una primitiva tiene **un solo tipo**. Si para describir algo necesitas
 dos tipos («es un servicio y además trae una TUI»), son dos primitivas y,
@@ -90,8 +102,8 @@ mecanismo:
   todas ellas.
 
 Un conjunto es independiente de las máquinas y de los usuarios: lo pone quien lo
-quiera. El caso que motivó esto es `bob`, el conjunto de lo que necesita una
-persona, que no es ni una máquina ni un usuario del sistema: lo pone la máquina
+quiera. El caso que motivó esto es un conjunto como `bob`, con lo que necesita una
+persona que no es ni una máquina ni un usuario del sistema: lo pone la máquina
 donde trabaje.
 
 ## 3. Lo general y lo específico
@@ -112,13 +124,19 @@ que los pide (§8).
 
 ### 3.1 Quién decide qué: los alcances
 
-Cada hueco declara quién lo decide:
+Cada hueco declara quién lo decide; la tabla dice el archivo propio donde se
+escribe cada uno:
 
 | Alcance | Lo decide | Dónde se escribe | Ejemplo |
 |---|---|---|---|
 | `host` | la máquina | `hosts/<H>/host.toml` | que el motor de docker corra |
 | `user` | el usuario, en cualquier máquina | `users/<U>/user.toml` | su identidad de git |
 | `user@host` | el usuario, en una máquina concreta | `users/<U>/on/<H>.toml` | su carpeta de música en desktop |
+
+Ese es el sitio más cercano, no el único. Un conjunto puede dar un valor de
+cualquier alcance (lo ponen tanto máquinas como usuarios), y el archivo de un
+usuario para una máquina, `on/<H>.toml`, también puede dar sus huecos `user`, solo
+para esa máquina (está más cerca que su archivo general, §5).
 
 **El usuario es una abstracción propia, no un detalle de la máquina.** Lo suyo
 viaja con él a cualquier máquina que lo aloje. La máquina dice a quién aloja y nada
@@ -196,8 +214,8 @@ encendido lo necesita (un fragmento sin su origen, una primitiva que requiere
 otra), es un error que dice quién lo necesita y qué opciones hay: cortar también
 al que lo necesita, o no cortar.
 
-El alcance también limita los cortes. Un usuario puede apagar lo de alcance
-usuario que le llega de la máquina (su TUI, sus alias), pero no un servicio de la
+El alcance también limita los cortes. Un usuario puede apagar lo que le llega de
+la máquina y tiene mitad de usuario (su TUI, sus alias), pero no un servicio de la
 máquina: eso lo decide la máquina.
 
 La regla exacta va por **mitades**: la máquina enciende y apaga las mitades de
@@ -214,11 +232,15 @@ ncmpcpp, lo traiga quien lo traiga»).
 
 Un usuario puede poner un conjunto que contiene un servicio de la máquina (algo
 sin mitad de usuario). El usuario no decide la máquina, así que eso no enciende
-nada: es un **requisito**.
-Si la máquina no tiene ese servicio, la compilación falla diciendo «tu conjunto
+nada: es un **requisito**. Si la máquina no tiene ese servicio, la compilación falla diciendo «tu conjunto
 necesita docker-engine y esta máquina no lo tiene; ponlo en la máquina o pon el
 conjunto en la máquina». Nunca se enciende un servicio de sistema porque un
 usuario lo pidió.
+
+Lo mismo vale para los valores: un conjunto propio del usuario puede dar huecos de
+alcance host, pero los decide la máquina, así que esos valores deben coincidir con
+los que la máquina ya tiene (en una lista, deben estar todos sus elementos). Si no,
+es un error, no una sustitución callada en ningún sentido.
 
 ## 5. Valores: el más cercano decide
 
@@ -319,9 +341,11 @@ más débil:
    comentarios no cuentan), ni lleva rutas absolutas bajo `/home/` (una ruta del
    repo como `modules/home/…` no lo es).
 
-Y una comprobación de **conformidad** sobre todo el repositorio, no solo sobre lo
-ya migrado: cada módulo es parte de una primitiva o figura en una lista explícita
-de pendientes con su tipo previsto. Los módulos que todavía ramifican por máquina
+Y una comprobación de **conformidad**, que el flake activa listando sus
+directorios de módulos (`conformance.modules`; la intención es todo el
+repositorio, no solo lo ya migrado): cada módulo de ahí es parte de una primitiva
+(o de un nodo heredado, §12) o figura en una lista explícita de pendientes con su
+tipo previsto. Los módulos que todavía ramifican por máquina
 son deuda conocida y anotada; la deuda se muestra y **solo puede bajar**. Un módulo
 nuevo que no está clasificado, o que ramifica por máquina, es un error.
 
@@ -364,58 +388,151 @@ Errores que este diseño existe para evitar:
 
 ## 10. Estado
 
-Implementado (SPEC §2): todo lo de §2 a §8, salvo lo que se lista abajo.
-Primitivas con huecos y alcances; nodos propios (fragmentos y efectos) que
+Implementado (SPEC §2): todo lo de §2 a §8 y de §11 a §13, salvo lo que se lista
+abajo. Primitivas con huecos y alcances; nodos propios (fragmentos y efectos) que
 cuelgan de su origen; `use` y `off` en máquinas, usuarios y conjuntos, con
 encendido por alcanzabilidad y cortes a cualquier profundidad; dependencias
 (`needs`); requisitos; «el más cercano decide», con desvíos en lugar de avisos;
 sugerencias (nodo que todos cortan, conjunto sin usar); mitades que no ven la
 máquina ni el usuario; opciones de solo lectura; la comprobación de nombres; la
-conformidad de todo el repositorio con la deuda anotada; el grafo publicado y
-`ariadne graph|check|explain|spec` (y `nixctl`, que lo envuelve), con `spec off|on` para cortar y deshacer.
+conformidad con la deuda anotada; la especificación escrita en TOML, en Nix o en
+las dos (§11); los nodos heredados (§12); los roles entre máquinas (§13); el grafo
+publicado (esquema 2, con su JSON Schema) y `ariadne graph|check|explain|spec` (y
+`nixctl`, que lo envuelve), con `spec off|on` para cortar y deshacer.
 
 Pendiente:
 
-1. **El atlas** (§7): un modal que lee el grafo y edita con `ariadne spec`.
+1. **El atlas** (§7): un visor que lee el grafo y edita con `ariadne spec`, y que
+   dibuja las aristas de rol (§13) aparte de las de uso.
 2. La sugerencia de mover un valor que todos repiten al conjunto (§6).
-3. **Migrar** lo que queda en la lista de pendientes, empezando por la deuda
-   más alta.
+3. **Migrar** lo que queda en la lista de pendientes y en los nodos heredados,
+   empezando por la deuda más alta.
 
-Fuera de este diseño por ahora: las primitivas locales de una sola máquina.
-Los roles entre máquinas (un servidor y sus clientes), que antes estaban fuera,
-están en §13.
+## 11. Fuentes de la especificación: Nix y TOML
+
+Los archivos de especificación son TOML porque TOML es datos: la CLI y el atlas
+pueden leerlo, editarlo conservando los comentarios y comprobar la edición (SPEC
+§1.5). Pero hay valores más fáciles de escribir en Nix (uno calculado a partir de
+otro, una lista compartida con código que ya está en el flake), y un flake que ya
+guarda en Nix sus datos por máquina no debería tener que reescribirlos para adoptar
+Ariadne.
+
+Por eso el compilador acepta también un argumento `spec`: un attrset de Nix (o un
+archivo que lo devuelva) con **el mismo árbol que los archivos**, `hosts.<H>`,
+`users.<U>` (con `on.<H>`) y `sets.<S>`, y las mismas claves de marco, `take`,
+`roles` y `from` (§13) incluidas. Hay un solo vocabulario en las dos fuentes, así
+que no hay nada nuevo que aprender y todas las reglas de §4, §5 y §13 valen tal
+cual. Una máquina, un usuario o un conjunto pueden vivir en cualquiera de las dos
+fuentes o en ambas.
+
+Una entrada de Nix y su archivo TOML son **el mismo nivel**, no dos capas. Si Nix
+fuera una capa por encima o por debajo de TOML, el orden se volvería una regla
+oculta sobre cuál «gana», y mover un valor de una fuente a otra cambiaría su
+significado. En cambio se unen: las listas de nombres (`use`, `off`, `users`) y los
+huecos `union` se suman, las tablas se unen clave a clave (un conjunto en `take`, un
+rol, un hueco en `from`), y un valor que las dos dan distinto (un hueco `single`, la
+descripción de un conjunto, la misma clave de `take`) es un error
+(`source_conflict`), igual que dos conjuntos que no coinciden son un conflicto (§5).
+Ninguna gana por posición.
+
+El lado de Nix se comprueba como un archivo de su tipo, por separado, así que sus
+errores se informan contra el atributo y la línea donde están escritos, no contra
+un archivo TOML que quizá no exista. Cada valor conserva su origen (el archivo, o el
+atributo y la línea de Nix), así que `explain` sigue diciendo de dónde salió. El
+grafo dice qué fuentes se usan (`sources`), qué archivo y qué atributo forman cada
+máquina, usuario y conjunto (`spec_files`) y qué da Nix a cada archivo
+(`nix_spec`).
+
+La CLI solo edita TOML: Nix es código, y reescribirlo con seguridad no es posible en
+general. Una edición que cambiaría, repetiría o quitaría lo que decide Nix se
+rechaza (`graph_from_nix`) señalando el atributo que hay que cambiar a mano; lo que
+se suma (un elemento `union`, un nombre en `use`) se puede seguir añadiendo en TOML.
+
+## 12. `legacy`: adoptar antes de migrar
+
+Un flake que adopta Ariadne suele tener un cuerpo de módulos que ramifican por
+máquina, leen `specialArgs` y rompen todas las reglas de §3. Migrarlo todo antes de
+que algo funcione no es realista, y dejarlo fuera del compilador lo vuelve
+invisible: el grafo describiría solo parte de cada máquina, y la parte que esconde
+es la que más atención necesita.
+
+Una primitiva **`legacy`** (heredada) envuelve esos módulos existentes: sus mitades
+son el `nixos.nix` / `home.nix` de su directorio, o las rutas que da su declaración
+(`nixos = ./config.nix;` en `hosts/desktop/default.nix`). Se monta **sin** las
+reglas de visibilidad de §8 y sin el análisis de nombres, porque es justo lo que
+todavía no puede cumplir, pero a cambio está:
+
+- **listada**: es un nodo del grafo como cualquier otro (encendido por
+  alcanzabilidad, se puede cortar, y un nodo heredado cortado no monta nada), y su
+  entrada del catálogo tiene `kind: legacy` con los archivos de que está hecho;
+- **contada**: su deuda son las líneas de código de esos archivos. Con la
+  conformidad (§8), cada nodo heredado se anota bajo `[legacy]` en el archivo de
+  pendientes, con su deuda, que solo puede bajar; sus archivos no necesitan entrada
+  propia de pendientes;
+- **acotada**: declara `legacyOf`, las máquinas en que se puede usar. Un nodo
+  heredado es de una máquina a propósito: es el código propio de la máquina que
+  todavía no se ha partido en primitivas generales y huecos, y no debe extenderse a
+  otras máquinas como si fuera general. Encendido en cualquier otra, lo traiga
+  quien lo traiga, es un error (`legacy_host`) en el archivo cuyo `use` lo trajo.
+
+No tiene huecos ni nodos propios (error `legacy_shape`): no es una interfaz, solo un
+contenedor de lo que aún no se ha diseñado. Es un tipo propio para que quien lea el
+grafo sepa siempre qué partes siguen las reglas y cuáles no. El objetivo de cada
+nodo heredado es desaparecer: sacar una primitiva de él baja su deuda.
+
+Esto cubre también la configuración local de una sola máquina, que versiones
+anteriores de este diseño dejaban fuera: hasta que se convierta en primitivas
+generales, es un nodo heredado ligado a esa máquina. Un nodo heredado se puede usar
+donde cualquier nodo, en un conjunto o en la parte de un rol (§13) incluidos;
+`legacyOf` se comprueba contra cada máquina a la que llega.
 
 ## 13. Roles entre máquinas
 
-Hay valores que hablan de otra máquina: dónde está el servidor del grupo, qué
-equipos pueden entrar en él. Escribirlos a mano en cada máquina es la memoria que
-§8 quiere quitar: mover el servidor obliga a editar a todos, y nada avisa si dos
-máquinas creen ser el servidor o si ninguna lo es.
+Hay configuración que es una relación, no una propiedad de una máquina: un servidor
+de syncplay y sus clientes, un servidor NFS y las máquinas que lo montan, una caché
+y las máquinas que tiran de ella. El cliente necesita la dirección del servidor; el
+servidor quizá necesita conocer a sus clientes. Escrito a mano, el nombre del
+servidor se copia en cada cliente, que es la copia de valores que §4 prohíbe: mover
+el servidor obliga a editar a todos, y nada avisa si dos máquinas creen ser el
+servidor o si ninguna lo es.
 
-Un **conjunto declara roles** (`[roles.server]`), cada uno con su **parte**: lo que
+Una relación pertenece a un ecosistema, así que vive **dentro del conjunto**: un
+conjunto declara **roles** (`[roles.server]`), cada uno con su **parte**, lo que
 reciben, además de lo común del conjunto, las máquinas que lo **toman**
 (`[take] watch = "server"` en su `host.toml`). Un hueco **lee** su valor de quien
 tiene un rol del mismo conjunto (`[from.viewer] port = { role = "server", slot =
-"beacon.port" }`): su nombre, o un hueco suyo de alcance host. Mover el servidor es
-cambiar una línea. La forma exacta y los errores están en SPEC §2.6.
+"beacon.port" }`): el nombre de esa máquina, o un hueco suyo de alcance host. Mover
+el servidor es cambiar una línea. La forma exacta y los errores están en SPEC §2.7.
 
 Por qué así, y no de otra manera:
 
 - **La lectura la declara el conjunto, no la primitiva.** La primitiva sigue siendo
   general (§3): no sabe de conjuntos ni de nombres de rol, y dos conjuntos pueden
   conectarla distinto. Lo que se lee es una capa más de conjunto: «el más cercano
-  decide» (§5) y los desvíos (§6) valen tal cual; la máquina puede decidir otro valor.
+  decide» (§5) y los desvíos (§6) valen tal cual; la máquina puede decidir otro
+  valor.
 - **La parte es un nodo debajo de su conjunto** (`watch/server`). Los cortes son por
   camino, como siempre (§4.2): quien corta el conjunto o la parte deja de tener el
-  rol; quien corta un miembro de la parte lo corta a él y conserva el rol. La parte
-  solo añade; no corta.
+  rol; quien corta un miembro de la parte corta solo ese miembro y conserva el rol.
+  La parte solo añade; no corta.
 - **Se lee la especificación de la otra máquina, no su configuración.** Cada máquina
-  se construye sola: el valor sale de resolver el `host.toml` del otro con sus
-  conjuntos, sin evaluar su NixOS. Un hueco que se lee de un rol no puede leerse a su
-  vez desde otro rol, así que no hay cadenas ni recursión.
+  se construye sola: el valor sale de resolver el archivo de máquina del otro con
+  sus conjuntos, sin evaluar su NixOS. Un hueco que escribe una lectura no puede
+  leerlo a su vez otra (`role_chain`), así que no hay cadenas ni recursión.
 - **Los roles son de las máquinas.** Un usuario no toma roles; lo que alcanza bajo un
-  conjunto incluye las partes que su máquina tiene.
+  conjunto incluye las partes que su máquina tiene. Una máquina escrita solo en Nix
+  (§11) tiene roles como cualquier otra, y todas las máquinas la ven.
 - **Las mitades no ven los roles.** No hay una opción con quién tiene cada rol: lo
-  que una mitad necesita le llega por un hueco, como todo (§8).
+  que una mitad necesita le llega por un hueco, como todo (§8), así que ningún
+  módulo puede ramificar según un rol.
 - Un rol es de una sola máquina salvo que diga `many = true`; entonces se lee como
-  lista (los clientes que un servidor deja entrar), y puede estar vacía.
+  lista (los clientes que un servidor deja entrar), que puede estar vacía, ordenada
+  por nombre de máquina.
+
+Los errores son los que antes escondía la memoria: un rol único que alguien lee y
+ninguna máquina tiene (`role_missing`), un rol único que tienen dos máquinas
+(`role_ambiguous`, que se informa a cada lector y a cada poseedor) y la lectura de
+lo que escribe otra lectura (`role_chain`). El grafo dice quién tiene cada rol, por
+conjunto y por máquina, y cada valor leído de un rol registra el rol y las máquinas
+de que salió, así que `explain` lo muestra y el atlas puede dibujar estas aristas
+entre máquinas como un tipo propio, distinto de las aristas de uso.

@@ -285,7 +285,8 @@ protects files the line scanner misreads (dotted keys, inline tables, a
 
 ## 2. Configuration compiler (`nix/compiler`)
 
-Design and philosophy, which every change must follow: `docs/DESIGN.es.md`.
+Design and philosophy, which every change must follow: [DESIGN.md](DESIGN.md)
+(in Spanish: [DESIGN.es.md](DESIGN.es.md)).
 
 The compiler turns a flake's primitives and spec files into NixOS and Home
 Manager modules and into the graph of §1. A flake is one *instance*: it says
@@ -561,3 +562,5 @@ watch = "server"                       # or a list: ["server", "viewer"]
   TOML side key by key (a set in `take`, a role, a slot in `from`); the same key with
   different values on both sides is `source_conflict`. A host that exists only in the
   Nix spec holds roles like any other, and its holders are seen by every host.
+- **Legacy nodes** (§2.2) may be in a part like any node; `legacyOf` is checked for
+  each holder (a holder outside it gets `legacy_host` in its host file).

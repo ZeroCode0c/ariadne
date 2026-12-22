@@ -5,7 +5,7 @@
 A configuration compiler for NixOS flakes, and a CLI over the graph it produces.
 
 You write general modules (*primitives*) once, and say per machine, per user and in
-named *sets* which ones are on and with which values (TOML spec files). Ariadne checks
+named *sets* which ones are on and with which values (spec files in TOML, Nix or both). Ariadne checks
 the spec when the flake evaluates, turns it into NixOS and Home Manager modules, and
 publishes a graph of what each machine is made of and why. The `ariadne` CLI shows that
 graph (`graph`, `check`, `explain`) and edits the spec behind it (`spec`), keeping an

@@ -14,7 +14,10 @@ in
   # Everything else (host, username, osConfig, specialArgs, other specialArgs…) is refused.
   allowed = [ "config" "options" "lib" "pkgs" "modulesPath" "utils" "inputs" ];
 
-  wrap = { path, on }:
+  # A legacy half (an existing module, DESIGN §12) is mounted as it is: whatever
+  # arguments it asks for and whatever it returns, imported only when its node is on.
+  wrap = { path, on, legacy ? false }:
+    if legacy then { imports = lib.optional on path; } else
     let
       f = import path;
       where = relative path;
@@ -43,8 +46,8 @@ in
   ) cat);
   # Every half of the catalog, with its node: primitives and the nodes they own.
   halvesIn = cat: half: concatMap (p:
-    lib.optional (p ? ${half}) { node = p.name; path = p.${half}; }
-    ++ concatMap (o: lib.optional (o ? ${half}) { node = o.id; path = o.${half}; }) (attrValues p.owns)
+    lib.optional (p ? ${half}) { node = p.name; path = p.${half}; legacy = (p.kind or null) == "legacy"; }
+    ++ concatMap (o: lib.optional (o ? ${half}) { node = o.id; path = o.${half}; legacy = false; }) (attrValues p.owns)
   ) cat;
   onList = mkOption { type = types.listOf types.str; readOnly = true; description = "Nodes that are on here."; };
 
@@ -52,7 +55,7 @@ in
   hostName = mkOption { type = types.nullOr types.str; readOnly = true; description = "This host's name, as data (never to branch on: that is a slot)."; };
   nixosModule = { catalog, resolved, host ? null }: {
     _file = "ariadne/nix/compiler";
-    imports = map (x: wrap { path = x.path; on = elem x.node resolved.on; }) (halvesIn catalog "nixos");
+    imports = map (x: wrap { inherit (x) path legacy; on = elem x.node resolved.on; }) (halvesIn catalog "nixos");
     options.${namespace} = optionsOf catalog (sc: sc == "host") // {
       host.users = mkOption { type = types.listOf types.str; readOnly = true; description = "Users this host hosts."; };
       host.name = hostName;
@@ -81,7 +84,7 @@ in
       throw (format (err "hosting" file (M "compiler.not_hosted" { inherit file user; key = "users"; users = names (attrNames resolved.users); })))
     else {
       _file = "ariadne/nix/compiler";
-      imports = map (x: wrap { path = x.path; on = elem x.node resolved.usersOn.${user}; }) (halvesIn catalog "home");
+      imports = map (x: wrap { inherit (x) path legacy; on = elem x.node resolved.usersOn.${user}; }) (halvesIn catalog "home");
       options.${namespace} = optionsOf catalog (_: true) // { on = onList; host.name = hostName; };
       config.${namespace} = lib.mapAttrs (np: v: v // resolved.users.${user}.${np}) resolved.host // { on = resolved.usersOn.${user}; host.name = host; };
     };

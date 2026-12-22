@@ -214,6 +214,7 @@ in
         ++ slotErrors hostDetail
         ++ missing (np: hostOn np || anyUserOn np) (_: _: hostFile) hostDetail
         ++ needsErrors hostFile "host" hostOn
+        ++ self.legacyErrors { inherit prims host hostFile hostOn hostReached perUser; }
         ++ fromAll "errors";
       warnings = conformanceReport.warnings ++ dead hostFile revHost (n: hostOn n || anyUserOn n)
         ++ deadCuts hostFile revHost { cutHits = hostTree.cutHits ++ concatMap (u: perUser.${u}.tree.cutHits) (attrNames perUser); }

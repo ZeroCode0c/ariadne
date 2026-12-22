@@ -4,7 +4,7 @@
 let
   inherit (builtins) attrNames attrValues concatMap elem filter;
   inherit (self) files M fileKinds fileOf setFile format catalog conformanceReport checkSets
-    nodesOf diagnose setData load toContract graph;
+    nodesOf diagnose setData load toContract graph isLegacy legacyEntry;
 in
 {
   # The graph (SPEC §1.2): what the CLI reads. Keys and codes in English; names,
@@ -95,7 +95,7 @@ in
           required = !(s ? default);
           description = s.description or "";
         } // lib.optionalAttrs (s ? default) { inherit (s) default; }) p.slots;
-      }) prims;
+      } // lib.optionalAttrs (isLegacy p) { legacy = legacyEntry p; }) prims;
       sets = lib.mapAttrs (s: r: {
         path = setFile s;
         description = setData.${s}.description or "";

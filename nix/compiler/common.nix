@@ -17,7 +17,8 @@ in
     set = "sets/{set}.toml";
   };
   scopes = [ "host" "user" "user@host" ];
-  kinds = [ "fact" "policy" "package" "program" "service" "setting" ];
+  kinds = [ "fact" "policy" "package" "program" "service" "setting" ]
+    ++ [ "legacy" ]; # an existing module as one node (legacy.nix)
   ownedKinds = [ "fragment" "effect" ];
   merges = [ "single" "union" ];
   # Frame keys of the files and the namespace's own options: no node may be called like them.

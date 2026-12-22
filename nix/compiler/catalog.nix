@@ -5,7 +5,7 @@ let
   inherit (builtins) attrNames concatMap elem filter head length;
   inherit (self) scopes kinds ownedKinds merges reserved M err names relative checkWord
     normalizeSlot halvesOf levelOf normalizePrimitive nixFiles loadPrimitive catalog
-    mentions codeOf hardHome leakCheck leaks validateCatalog;
+    mentions codeOf hardHome leakCheck leaks validateCatalog isLegacy legacyHalves legacyShape;
 in
 {
   # Declarations. Unknown scope, kind or merge become null (keeping what was written).
@@ -47,7 +47,9 @@ in
         owns = lib.mapAttrs (o: d: d // halvesOf (dir + "/${o}")) (raw.owns or { });
       };
     in
-    normalizePrimitive withHalves // { path = relative dir; sources = nixFiles dir; };
+    normalizePrimitive withHalves // { path = relative dir; sources = lib.unique (nixFiles dir ++ lib.optionals (isLegacy raw) (filter builtins.isPath (legacyHalves withHalves))); }
+    # A legacy node is made of its halves and its directory's other files, not its declaration.
+    // lib.optionalAttrs (isLegacy raw) { legacySources = filter (f: f != dir + "/default.nix") (nixFiles dir); };
 
   catalog = map loadPrimitive primitives;
 
@@ -62,9 +64,10 @@ in
     let code = codeOf text; in
     map (n: err "visibility" file (M "compiler.leak_name" { inherit file; name = n; })) (filter (mentions code) names)
     ++ lib.optional (hardHome code) (err "visibility" file (M "compiler.leak_home" { inherit file; }));
+  # Legacy nodes are per machine on purpose (`legacyOf`): their files are debt, not leaks.
   leaks = { catalog, host, users }: concatMap (p:
     concatMap (f: leakCheck { file = relative f; text = builtins.readFile f; names = [ host ] ++ users; }) (p.sources or [ ])
-  ) catalog;
+  ) (filter (p: !(isLegacy p)) catalog);
 
   # The catalog is checked too, so a badly declared primitive does not compile even
   # before anyone uses it.
@@ -104,7 +107,8 @@ in
         ++ map (n: e (M "compiler.unknown_need" { inherit where; name = n; known = names allNames; }))
           (filter (n: !(elem n allNames)) p.needs)
         ++ concatMap (h: ofSlot h p.slots.${h}) (attrNames p.slots)
-        ++ concatMap (o: ofOwned o p.owns.${o}) (attrNames p.owns);
+        ++ concatMap (o: ofOwned o p.owns.${o}) (attrNames p.owns)
+        ++ legacyShape p;
     in
     map (n: err "catalog" "<catalog>" (M "compiler.duplicate" { name = n; })) repeated
     ++ concatMap ofPrimitive cat;

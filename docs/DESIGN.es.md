@@ -614,3 +614,31 @@ comparar dos grafos dice qué les hace un cambio, antes de aplicarlo.
   decir que el diff cuenta solo un lado.
 - Comparar dos revisiones sin escribir los grafos a mano evalúa cada una en un
   worktree temporal, con una caché por commit y lock (CONTRACT §5).
+
+## 16. Hasta dónde llega una edición
+
+Una línea en un conjunto compartido es una edición para quien la escribe y un cambio
+en cada máquina que usa el conjunto. Quien está en una máquina suele querer decir
+«aquí»; el archivo dice «en todas». `spec` dice qué destinos cambia una edición antes
+de escribirla, y ofrece la edición que cambiaría solo uno de ellos.
+
+- **Decide el compilador, no una copia suya.** Lo que cambia una edición se calcula
+  evaluando el grafo con la edición, en una copia de trabajo aparte, y comparando los
+  dos grafos (§15). Una segunda implementación en Python de la alcanzabilidad y de «el
+  más cercano decide» se separaría del compilador la primera vez que cambiara uno de
+  los dos, y un aviso que a veces se equivoca es peor que ninguno: se aprende a
+  ignorarlo.
+- **Las conjeturas solo proponen.** Ofrecer una alternativa es encontrar una edición, y
+  eso el grafo solo no lo da; un modelo pequeño de la alcanzabilidad propone cortes y
+  descarta los que ya sabe que llegan demasiado lejos. Nada de lo que dice llega al
+  usuario sin comprobar: cada alternativa se evalúa también y se queda solo si cambia
+  su destino exactamente como la edición amplia lo cambia allí, y nada más. Un modelo
+  que se desvía cuesta una alternativa que falta, nunca una equivocada.
+- **Pagar por lo que se pide.** Cada evaluación es un `nix eval`. Solo se miran las
+  ediciones que estrechan archivos compartidos; la comprobación que `--yes` hace de
+  todos modos sirve como evaluación de la edición; las alternativas de máquinas
+  distintas se comprueban juntas (el archivo propio de una máquina solo llega a esa
+  máquina); `--here` comprueba solo la que puede usar quien pregunta.
+- **Avisa, no prohíbe.** A veces cambiar todas las máquinas es justo lo que se quiere.
+  El aviso viene con el diff y `--yes` sigue escribiendo; el front end (nixctl) decide
+  si pregunta.

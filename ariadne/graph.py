@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import signal
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -707,7 +708,7 @@ def _write_files(repo: Path, edits: list) -> tuple[list, dict | None]:
     return saved, None
 
 
-def _apply_files(config, before: dict, edits: list, loader, *, cache: bool = True) -> dict:
+def _apply_files(config, before: dict, edits: list, loader, *, cache: bool = True, seen: dict | None = None) -> dict:
     """Write every edit, evaluate once, and undo all of them if that fails or a machine
     gains an error. The caller holds the repository's lock (`repo_lock`). With `cache`,
     the cache ends equal to the graph of whatever is on disk afterwards."""
@@ -743,6 +744,8 @@ def _apply_files(config, before: dict, edits: list, loader, *, cache: bool = Tru
                 "fixed_errors": 0, "new_warnings": []}
     if cache:
         write_cache(after)
+    if seen is not None:
+        seen["after"] = after  # the graph of the edits, for the scope warning (SPEC §1.4)
     return {"written": True, "reverted": False, "failure": None, "new_errors": [],
             "fixed_errors": len(_errors(before) - _errors(after)),
             "new_warnings": [{"host": h, "message": m} for h, m in sorted(_warnings(after) - _warnings(before))]}
@@ -821,18 +824,20 @@ def _quiet_cleanup(fn) -> None:
 
 
 @contextmanager
-def base_checkout(repo: Path, rev: str):
+def base_checkout(repo: Path, rev: str | None):
     """A temporary git worktree at `rev` (detached, hooks off) → (Config of the flake in
-    it, {"rev", "commit"}). It is removed on the way out, also on an error, Ctrl-C,
-    SIGTERM or SIGHUP (with `signals_raise`). Raises graph_base_needs_git |
-    graph_bad_base | graph_base_failed."""
+    it, {"rev", "commit"}). `rev` None is the working tree as it is: HEAD plus every
+    change Git sees (`git diff HEAD`: staged, unstaged and intent-to-add files; files
+    Git does not know are not part of the flake either). It is removed on the way out,
+    also on an error, Ctrl-C, SIGTERM or SIGHUP (with `signals_raise`). Raises
+    graph_base_needs_git | graph_bad_base | graph_base_failed."""
     repo = Path(repo).resolve()
     if not git_dirs(repo):
         raise AriadneError("graph_base_needs_git", t("graph.base_needs_git", path=str(repo)))
     top = _git_out(repo, "rev-parse", "--show-toplevel")
-    found = _git_out(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev}^{{commit}}")
+    found = _git_out(repo, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{rev or 'HEAD'}^{{commit}}")
     if not top.ok or not found.ok or not found.stdout.strip():
-        raise AriadneError("graph_bad_base", t("graph.bad_base", rev=rev))
+        raise AriadneError("graph_bad_base", t("graph.bad_base", rev=rev or "HEAD"))
     commit = found.stdout.strip()
     prefix = repo.relative_to(Path(top.stdout.strip()).resolve())
     tmp = Path(tempfile.mkdtemp(prefix="ariadne-base-"))
@@ -846,10 +851,31 @@ def base_checkout(repo: Path, rev: str):
     try:
         made = _git_out(repo, "worktree", "add", "--detach", "--quiet", str(tree), commit, timeout=600)
         if not made.ok:
-            raise AriadneError("graph_base_failed", t("graph.base_failed", rev=rev, error=_tail(made.stderr) or "-"))
+            raise AriadneError("graph_base_failed", t("graph.base_failed", rev=rev or "HEAD", error=_tail(made.stderr) or "-"))
+        if rev is None:
+            _copy_changes(Path(top.stdout.strip()), tree, tmp / "changes.patch", rev or "HEAD")
         yield Config(repo=tree / prefix), {"rev": rev, "commit": commit}
     finally:
         _quiet_cleanup(cleanup)
+
+
+def _copy_changes(top: Path, tree: Path, patch: Path, rev: str) -> None:
+    """Bring the working tree's changes (against HEAD) into a fresh worktree of HEAD,
+    into its index too, so the flake there sees the same files."""
+    try:
+        out = subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "-C", str(top), "diff", "--binary",
+                              "--no-color", "--no-ext-diff", "HEAD", "--"], capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise AriadneError("graph_base_failed", t("graph.base_failed", rev=rev, error=str(e)))
+    if out.returncode != 0:
+        raise AriadneError("graph_base_failed", t("graph.base_failed", rev=rev,
+                                                  error=_tail(out.stderr.decode(errors="replace")) or "-"))
+    if not out.stdout:
+        return
+    patch.write_bytes(out.stdout)
+    applied = _git_out(tree, "apply", "--index", "--whitespace=nowarn", str(patch))
+    if not applied.ok:
+        raise AriadneError("graph_base_failed", t("graph.base_failed", rev=rev, error=_tail(applied.stderr) or "-"))
 
 
 def _write_main(config, files: list, result: dict, loader, rev: str) -> dict:
@@ -871,11 +897,29 @@ def _write_main(config, files: list, result: dict, loader, rev: str) -> dict:
     return result
 
 
-def run_edits(config, planner, *, yes: bool, expect: dict | None = None, base: str | None = None, loader=None):
+def _old_state(files: list) -> dict:
+    """The files' content before the edits (None: did not exist)."""
+    return {f["path"]: (None if f["created"] else f["old"]) for f in files}
+
+
+def run_edits(config, planner, *, yes: bool, expect: dict | None = None, base: str | None = None, loader=None,
+              scope=None):
     """Evaluate, plan and (with `yes`) write and check, under the repository's lock.
     `planner(doc, repo)` → (files to write, statuses). Returns (files, statuses, result,
     base info or None). Everything that reads the files happens under the lock (with
-    `yes`), so a plan is never made from files that change before it is written."""
+    `yes`), so a plan is never made from files that change before it is written.
+
+    `scope(before, after, tree, state)` → the scope warnings (SPEC §1.4), put in
+    `result["warnings"]`: `before` the graph the edits were planned on, `after` the graph
+    with them when the check already evaluated it (else None), `tree` the `--base`
+    checkout (else None: the warning makes its own of the working tree) and `state` the
+    files to put back there first (the edits are already written in it). It is not
+    called for edits that were undone."""
+    def warn(result, before, after=None, tree=None, state=None):
+        if scope is not None:
+            result["warnings"] = [] if result.get("reverted") else scope(before, after, tree, state)
+        return result
+
     if base is not None:
         with signals_raise(), (repo_lock(config.repo) if yes else nullcontext()):
             check_expect(config.repo, expect)
@@ -883,24 +927,41 @@ def run_edits(config, planner, *, yes: bool, expect: dict | None = None, base: s
                 before = (loader or load)(tree)
                 files, statuses = planner(before, tree.repo)
                 if not yes or not files:
-                    return files, statuses, dict(NOTHING), info
-                result = _apply_files(tree, before, files, loader, cache=False)
+                    return files, statuses, _no_warnings(dict(NOTHING), scope, files,
+                                                         lambda: warn(dict(NOTHING), before, tree=tree)), info
+                seen: dict = {}
+                result = _apply_files(tree, before, files, loader, cache=False, seen=seen)
+                found = warn({}, before, seen.get("after"), tree, _old_state(files)) if result["written"] else {}
             if result["written"]:
                 check_expect(config.repo, expect)
                 result = _write_main(config, files, result, loader, base)
+            if scope is not None:
+                result = {**result, "warnings": found.get("warnings", [])}
             return files, statuses, result, info
     if not yes:
         check_expect(config.repo, expect)
         before = evaluate(config, loader)
         files, statuses = planner(before, config.repo)
-        return files, statuses, dict(NOTHING), None
+        return files, statuses, _no_warnings(dict(NOTHING), scope, files, lambda: warn(dict(NOTHING), before)), None
     with signals_raise(), repo_lock(config.repo):
         check_expect(config.repo, expect)
         before = evaluate(config, loader)
         check_expect(config.repo, expect)  # again: evaluating takes a while, and not every writer locks
         files, statuses = planner(before, config.repo)
-        result = _apply_files(config, before, files, loader) if files else dict(NOTHING)
-        return files, statuses, result, None
+        if not files:
+            return files, statuses, _no_warnings(dict(NOTHING), scope, files, None), None
+        seen = {}
+        result = _apply_files(config, before, files, loader, seen=seen)
+        return files, statuses, warn(result, before, seen.get("after"), None, _old_state(files)), None
+
+
+def _no_warnings(result: dict, scope, files: list, compute):
+    """`result` with its warnings: none when nothing would be written."""
+    if scope is None:
+        return result
+    if not files or compute is None:
+        return {**result, "warnings": []}
+    return compute()
 
 
 def _exit(result) -> int:
@@ -934,10 +995,17 @@ def op_value(op: str, args: dict) -> tuple[str | None, object]:
 
 
 def parse_batch_doc(text: str) -> tuple[list[tuple[str, str, dict]], dict]:
-    """The batch on stdin → (edits, expect). Either an array of edits
-    [{"op", "target", "args": [str…]}], or an object {"edits": [...], "expect": {path:
-    sha256 or null}}. Other keys (a `label`, say) are ignored. Raises BatchError
-    graph_batch_invalid."""
+    """The batch on stdin → (edits, expect): parse_batch_input without `here`."""
+    edits, expect, _ = parse_batch_input(text)
+    return edits, expect
+
+
+def parse_batch_input(text: str) -> tuple[list[tuple[str, str, dict]], dict, list]:
+    """The batch on stdin → (edits, expect, here of each edit or None). Either an array
+    of edits [{"op", "target", "args": [str…], "here"?}], or an object {"edits": [...],
+    "expect": {path: sha256 or null}}. Other keys (a `label`, say) are ignored. Raises
+    BatchError graph_batch_invalid."""
+    from .scope import check_here
     try:
         raw = json.loads(text)
     except ValueError as e:
@@ -955,7 +1023,7 @@ def parse_batch_doc(text: str) -> tuple[list[tuple[str, str, dict]], dict]:
         raw = raw.get("edits")
     if not isinstance(raw, list):
         raise BatchError(None, "graph_batch_invalid", t("graph.batch_not_list"))
-    out = []
+    out, heres = [], []
     for i, item in enumerate(raw):
         def bad(why):
             return BatchError(i, "graph_batch_invalid", t("graph.batch_item", index=i, message=why))
@@ -969,8 +1037,15 @@ def parse_batch_doc(text: str) -> tuple[list[tuple[str, str, dict]], dict]:
         want = OP_ARGS[op]
         if not isinstance(args, list) or len(args) != len(want) or not all(isinstance(a, str) for a in args):
             raise bad(t("graph.batch_args", op=op, n=len(want), names=" ".join(w.upper() for w in want)))
+        here = item.get("here")
+        if here is not None:
+            try:
+                check_here(here if isinstance(here, str) else repr(here))
+            except AriadneError as e:
+                raise bad(e.message)
         out.append((op, target, dict(zip(want, args))))
-    return out, expect
+        heres.append(here)
+    return out, expect, heres
 
 
 def parse_batch(text: str) -> list[tuple[str, str, dict]]:
@@ -1017,10 +1092,24 @@ def plan_batch(doc, ops: list, *, repo: Path, idempotent: bool = False) -> list[
     return plan_batch_status(doc, ops, repo=repo, idempotent=idempotent)[0]
 
 
-def _run_batch(config, ops: list, *, yes: bool, loader=None, expect=None, base=None, idempotent=False):
+def _run_batch(config, ops: list, *, yes: bool, loader=None, expect=None, base=None, idempotent=False, scope=None):
     def planner(doc, repo):
         return plan_batch_status(doc, ops, repo=repo, idempotent=idempotent)
-    return run_edits(config, planner, yes=yes, expect=expect, base=base, loader=loader)
+    return run_edits(config, planner, yes=yes, expect=expect, base=base, loader=loader, scope=scope)
+
+
+def scope_hook(config, entries: list[dict], loader=None):
+    """The `scope` of run_edits for these edits ({"index", "op", "target", "args",
+    "here"}): the graph_wide_effect warnings (SPEC §1.4, ariadne/scope.py)."""
+    def hook(before, after, tree, state):
+        from . import scope
+        return scope.warnings(config, before, entries, tree=tree, state=state, after=after, loader=loader)
+    return hook
+
+
+def _print_scope(result) -> None:
+    for w in result.get("warnings", []):
+        print(t("graph.warning", message=w["message"]))
 
 
 def run_batch(config, ops: list, *, yes: bool, loader=None, expect=None, base=None, idempotent=False) -> tuple[list, dict]:
@@ -1039,11 +1128,13 @@ def _batch_cmd(args) -> int:
     config = load_config(args.flake)
     try:
         expect = parse_expect(args.expect)
-        ops, more = parse_batch_doc(sys.stdin.read())
+        ops, more, heres = parse_batch_input(sys.stdin.read())
         for path, digest in more.items():
             add_expect(expect, path, digest)
+        entries = [{"index": i, "op": op, "target": target, "args": [a[k] for k in OP_ARGS[op]], "here": here}
+                   for i, ((op, target, a), here) in enumerate(zip(ops, heres))]
         files, statuses, result, base = _run_batch(config, ops, yes=args.yes, expect=expect, base=args.base,
-                                                   idempotent=args.idempotent)
+                                                   idempotent=args.idempotent, scope=scope_hook(config, entries))
     except AriadneError as e:
         if args.json:
             emit({"schema": SCHEMA, "op": "batch", "error": {**e.document(), "index": getattr(e, "index", None)}})
@@ -1060,6 +1151,7 @@ def _batch_cmd(args) -> int:
         print(t("graph.base_checked", rev=base["rev"], commit=base["commit"][:12]))
     for f in files:
         print(f["diff"].rstrip("\n"))
+    _print_scope(result)
     if not files:
         print(t("graph.no_diff"))
     elif not args.yes:
@@ -1098,6 +1190,7 @@ def _edit_cmd(args) -> int:
     op = args.spec_op
     ref, value = op_value(op, {name: getattr(args, name) for name in OP_ARGS[op]})
     expect = parse_expect(args.expect)
+    here = None if args.here is None else _check_here(args.here)
     planned = {}
 
     def planner(doc, repo):
@@ -1105,7 +1198,10 @@ def _edit_cmd(args) -> int:
         planned["edit"] = e
         return ([] if e["status"] == ALREADY else [e]), [e["status"]]
 
-    _, _, result, base = run_edits(config, planner, yes=args.yes, expect=expect, base=args.base)
+    entries = [{"index": None, "op": op, "target": args.target, "args": [getattr(args, n) for n in OP_ARGS[op]],
+                "here": here}]
+    _, _, result, base = run_edits(config, planner, yes=args.yes, expect=expect, base=args.base,
+                                   scope=scope_hook(config, entries))
     edit = planned["edit"]
     if args.json:
         emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"],
@@ -1118,6 +1214,7 @@ def _edit_cmd(args) -> int:
         print(edit["message"] + " " + t("graph.already"))
         return 0
     print(edit["diff"].rstrip("\n") or t("graph.no_diff"))
+    _print_scope(result)
     if not args.yes:
         print(t("graph.dry_run"))
     elif result["reverted"]:
@@ -1129,6 +1226,11 @@ def _edit_cmd(args) -> int:
         print(t("graph.written", path=edit["path"]))
         _print_written(result)
     return _exit(result)
+
+
+def _check_here(raw: str) -> str:
+    from .scope import check_here
+    return check_here(raw)
 
 
 def _guard_options(p) -> None:
@@ -1167,6 +1269,7 @@ def register(sub) -> None:
         for arg, metavar in positional:
             p.add_argument(arg, metavar=metavar)
         _guard_options(p)
+        p.add_argument("--here", metavar="TARGET", help=t("graph.opt_here"))
         p.set_defaults(func=_edit_cmd)
 
     op("set", ("slot", "PRIMITIVE.SLOT"), ("value", "VALUE"))

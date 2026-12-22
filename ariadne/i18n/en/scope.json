@@ -10,5 +10,6 @@
   "scope.unmatched_union": "{target}: no narrower edit (a union list cannot lose an item from a nearer file).",
   "scope.unmatched_unpredictable": "{target}: no narrower edit (the slot would be left without a value or with a conflict).",
   "scope.unmatched_not_equal": "{target}: no narrower edit (a cut there would also switch off what arrives by another path).",
-  "scope.unmatched_user_scope": "{target}: no narrower edit (a user may not cut a node without a home half)."
+  "scope.unmatched_user_scope": "{target}: no narrower edit (a user may not cut a node without a home half).",
+  "scope.unmatched_unverified": "{target}: no narrower edit (none was found that the compiler confirms changes only this destination, exactly as the wide edit does)."
 }

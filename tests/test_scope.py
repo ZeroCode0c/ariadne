@@ -1,188 +1,45 @@
 """The scope warning `graph_wide_effect` (ariadne/scope.py, SPEC §1.4 "Scope of an edit").
 
 Three kinds of check:
-- the replica of reachability reproduces the compiler: against the fixture graphs, and
-  (when nix is there) against the compiler itself on edited copies of its fixture repos;
-- worked examples on the fixtures and on small documents built by hand;
-- properties over many small random documents: a set one destination uses never warns,
-  `affects` never lists a destination that already cuts the node, and the alternative
-  for `here` gives `here` what the wide edit gives it and changes nothing else.
+- the heuristic (ariadne/scope_heuristic.py), which only proposes cuts, reproduces the
+  compiler's reachability: against the fixture graphs and, with nix, against the
+  compiler on edited copies of its fixture repos;
+- the orchestration with a fake evaluator (no nix): `affects` is what the evaluated
+  graph says, alternatives are kept only when their own evaluation confirms them, the
+  number of evaluations;
+- with nix and git, end to end: `spec` and `spec batch` on a throwaway flake made of
+  the compiler's fixture repo, and every alternative they offer applied for real.
 """
 
+import copy
+import io
 import json
-import random
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
-from conftest import FIXTURES, ROOT, load_fixture
+from conftest import ROOT, load_fixture
 
-from ariadne import i18n, scope
+from ariadne import graph, i18n, scope, scope_heuristic
+from ariadne.core import AriadneError, Config
+from test_graph_cli import ariadne
 
 FIXTURE_DOCS = ["graph.json", "graphs/roles.json", "graphs/legacy.json"]
+DOC = load_fixture("graph.json")
+REPO = ROOT / "nix" / "compiler" / "tests" / "repo"
+OFF_TUI = {"op": "off", "target": "set:studio", "args": ["tui"]}
+needs_nix = pytest.mark.skipif(shutil.which("nix") is None or shutil.which("git") is None, reason="needs nix and git")
 
 
-# --- documents built by hand ---------------------------------------------------------
-
-def build(prims, sets, hosts, slots=None):
-    """A schema-2 document with only what scope reads, its values in layers as the
-    compiler gives them (default < sets < own file < user@host file; a set nearer than the
-    sets it contains). prims: {name: {"halves": [...], "owns": {name: halves}}};
-    sets: {S: {"use", "off", "values"}}; hosts: {H: {"use", "off", "values",
-    "users": {U: {"use", "off", "use_here", "off_here", "values", "values_here"}}}}, a
-    user's "use"/"off"/"values" being their user.toml, which must agree across hosts;
-    slots: {"P.S": {"scope", "merge", "default"?}}."""
-    slots = slots or {}
-    catalog = []
-    for p, x in prims.items():
-        catalog.append({
-            "name": p, "kind": "program", "level": "host" if "system" in x["halves"] else "user",
-            "halves": x["halves"],
-            "owns": [{"name": f"{p}/{o}", "kind": "fragment", "halves": h} for o, h in x.get("owns", {}).items()],
-            "slots": {ref.split(".")[1]: dict({"merge": "single"}, **s) for ref, s in slots.items()
-                      if ref.split(".")[0] == p},
-        })
-    doc = {
-        "schema": 2,
-        "files": {"host": "hosts/{host}/host.toml", "user": "users/{user}/user.toml",
-                  "user@host": "users/{user}/on/{host}.toml", "set": "sets/{set}.toml"},
-        "catalog": catalog,
-        "sets": {s: {"use": v.get("use", []), "off": v.get("off", []), "values": v.get("values", {}),
-                     "roles": {}, "used_by": []} for s, v in sets.items()},
-        "hosts": {},
-    }
-    for h, hv in hosts.items():
-        doc["hosts"][h] = {
-            "use": hv.get("use", []), "off": hv.get("off", []), "roles": [], "users": sorted(hv.get("users", {})),
-            "values": {},
-            "user_values": {u: {"use_by_file": {"user": x.get("use", []), "user@host": x.get("use_here", [])},
-                                "off_by_file": {"user": x.get("off", []), "user@host": x.get("off_here", [])},
-                                "values": {}} for u, x in hv.get("users", {}).items()},
-        }
-    world = scope._world(doc)
-    for h, hv in hosts.items():
-        tr = scope._trees(world, h)
-        doc["hosts"][h]["values"] = _layers(doc, slots, ["host"], tr["host"], [(2, f"hosts/{h}/host.toml", hv.get("values", {}))])
-        for u, x in hv.get("users", {}).items():
-            reached, _ = tr["users"][u]
-            doc["hosts"][h]["user_values"][u]["values"] = _layers(doc, slots, ["user", "user@host"], reached, [
-                (2, f"users/{u}/user.toml", x.get("values", {})), (3, f"users/{u}/on/{h}.toml", x.get("values_here", {}))])
-    # used_by, as graph.nix: who reaches the set, and users who bring it themselves
-    for h, hv in doc["hosts"].items():
-        tr = scope._trees(world, h)
-        for s in doc["sets"]:
-            if s in tr["host"]:
-                doc["sets"][s]["used_by"].append({"host": h, "user": None})
-            for u, x in hv["user_values"].items():
-                own = scope._reach(world, h, x["use_by_file"]["user"] + x["use_by_file"]["user@host"],
-                                   hv["off"] + x["off_by_file"]["user"] + x["off_by_file"]["user@host"])
-                if s in own:
-                    doc["sets"][s]["used_by"].append({"host": h, "user": u})
-    return doc
-
-
-def _layers(doc, slots, scopes, reached, files):
-    out = {}
-    for ref, s in slots.items():
-        if s["scope"] not in scopes:
-            continue
-        p, k = ref.split(".")
-        layers = []
-        if "default" in s:
-            layers.append({"level": 0, "value": s["default"], "source": {"kind": "default"}})
-        for name, v in doc["sets"].items():
-            if name in reached and k in v["values"].get(p, {}):
-                layers.append({"level": 1, "value": v["values"][p][k],
-                               "source": {"kind": "set", "set": name, "path": f"sets/{name}.toml", "via": [name]}})
-        for level, path, values in files:
-            if k in values.get(p, {}):
-                layers.append({"level": level, "value": values[p][k], "source": {"kind": "file", "path": path}})
-        value = scope._resolve(scope._world(doc), s.get("merge", "single"), layers)
-        if s.get("merge") == "union":
-            value = [json.loads(x) for x in value]
-        defined = value is not scope.UNKNOWN
-        out.setdefault(p, {})[k] = {"value": value if defined else None, "defined": defined, "layers": layers}
-    return out
-
-
-def ops_of(doc):
-    """Every edit the warning looks at, on every set and user of `doc`."""
-    nodes = sorted(scope._catalog_nodes(doc)) + sorted(doc["sets"])
-    users = sorted({u for h in doc["hosts"].values() for u in h["users"]})
-    out = []
-    for s, v in doc["sets"].items():
-        out += [{"op": "off", "target": f"set:{s}", "args": [n]} for n in nodes if n not in v["off"]]
-        out += [{"op": "detach", "target": f"set:{s}", "args": [n]} for n in v["use"]]
-        for p, slot in v["values"].items():
-            for k, val in slot.items():
-                out.append({"op": "unset", "target": f"set:{s}", "args": [f"{p}.{k}"]})
-                if isinstance(val, list):
-                    out += [{"op": "remove", "target": f"set:{s}", "args": [f"{p}.{k}", x]} for x in val]
-    for u in users:
-        x = next(h["user_values"][u] for h in doc["hosts"].values() if u in h["user_values"])
-        out += [{"op": "detach", "target": f"user:{u}", "args": [n]} for n in x["use_by_file"]["user"]]
-    return out
-
-
-def random_doc(rng):
-    prims = {}
-    for i in range(4):
-        halves = rng.choice([["system"], ["user"], ["system", "user"]])
-        owns = {"f": rng.choice([["user"], ["system"]])} if rng.random() < 0.5 else {}
-        prims[f"p{i}"] = {"halves": halves, "owns": owns}
-    nodes = list(prims) + [f"{p}/f" for p, x in prims.items() if x["owns"]]
-    slots = {"p0.x": {"scope": "host", "merge": "single", "default": 1},
-             "p1.y": {"scope": "user", "merge": "single"},
-             "p2.z": {"scope": "user", "merge": "union", "default": []},
-             "p3.w": {"scope": "host", "merge": "single", "default": ["a"]}}
-    sets = {}
-    for i in reversed(range(4)):
-        name = f"s{i}"
-        inner = [f"s{j}" for j in range(i + 1, 4)]
-        use = rng.sample(list(prims) + inner, rng.randint(1, 3))
-        values = {}
-        if rng.random() < 0.5:
-            values.setdefault("p0", {})["x"] = rng.choice([1, 2])
-        if rng.random() < 0.4:
-            values.setdefault("p1", {})["y"] = rng.choice(["a", "b"])
-        if rng.random() < 0.4:
-            values.setdefault("p2", {})["z"] = rng.sample(["a", "b", "c"], rng.randint(1, 2))
-        if rng.random() < 0.4:
-            values.setdefault("p3", {})["w"] = rng.sample(["a", "b", "c"], rng.randint(1, 2))
-        sets[name] = {"use": use, "off": rng.sample(nodes, 1) if rng.random() < 0.2 else [], "values": values}
-    everything = list(sets) + list(prims)
-    user_files = {u: {"use": rng.sample(everything, rng.randint(0, 2)),
-                      "off": rng.sample(nodes, 1) if rng.random() < 0.2 else [],
-                      "values": {"p1": {"y": "u"}} if rng.random() < 0.2 else {}} for u in ("u0", "u1")}
-    hosts = {}
-    for h in ("h0", "h1", "h2"):
-        users = {}
-        for u in rng.sample(["u0", "u1"], rng.randint(0, 2)):
-            users[u] = dict(user_files[u], use_here=rng.sample(everything, 1) if rng.random() < 0.3 else [],
-                            off_here=rng.sample(nodes + list(sets), 1) if rng.random() < 0.3 else [],
-                            values_here={"p2": {"z": ["h"]}} if rng.random() < 0.2 else {})
-        hosts[h] = {"use": rng.sample(everything, rng.randint(0, 2)),
-                    "off": rng.sample(nodes + list(sets), 1) if rng.random() < 0.3 else [],
-                    "values": {"p0": {"x": 5}} if rng.random() < 0.2 else {}, "users": users}
-    return build(prims, sets, hosts, slots)
-
-
-RANDOM = [random_doc(random.Random(seed)) for seed in range(150)]
-
-
-def warnings_of(doc):
-    for op in ops_of(doc):
-        yield op, scope.wide_effect(doc, op)
-
-
-# --- the replica against the compiler ------------------------------------------------
+# --- the heuristic against the compiler ----------------------------------------------
 
 @pytest.mark.parametrize("name", FIXTURE_DOCS)
-def test_replica_reproduces_the_fixture_trees(name):
+def test_the_heuristic_reproduces_the_fixture_trees(name):
     doc = load_fixture(name)
-    world = scope._world(doc)
+    w = scope_heuristic.world(doc)
     for h, hv in doc["hosts"].items():
-        tr = scope._trees(world, h)
+        tr = scope_heuristic.trees(w, h)
         assert tr["host"] == {n["name"] for n in hv["tree"]}, h
         assert tr["on"] == set(hv["active"]), h
         for u, uv in hv["user_values"].items():
@@ -191,10 +48,39 @@ def test_replica_reproduces_the_fixture_trees(name):
             assert on == set(uv["active"]), (h, u)
 
 
-@pytest.mark.parametrize("name", FIXTURE_DOCS)
-def test_an_edit_that_changes_nothing_simulates_to_the_document(name):
-    doc = load_fixture(name)
-    assert scope.simulate(doc, []) == scope.results(doc)
+def build(prims, sets, hosts):
+    """A document with only what the heuristic reads (no values). prims: {name: {"halves",
+    "owns": {name: halves}}}; sets: {S: {"use", "off"}}; hosts: {H: {"use", "off",
+    "users": {U: {"use", "off", "use_here", "off_here"}}}}."""
+    catalog = [{"name": p, "kind": "program", "halves": x["halves"], "slots": {},
+                "owns": [{"name": f"{p}/{o}", "kind": "fragment", "halves": h} for o, h in x.get("owns", {}).items()]}
+               for p, x in prims.items()]
+    return {"catalog": catalog,
+            "sets": {s: {"use": v.get("use", []), "off": v.get("off", []), "roles": {}} for s, v in sets.items()},
+            "hosts": {h: {"use": v.get("use", []), "off": v.get("off", []), "roles": [],
+                          "user_values": {u: {"use_by_file": {"user": x.get("use", []), "user@host": x.get("use_here", [])},
+                                              "off_by_file": {"user": x.get("off", []), "user@host": x.get("off_here", [])}}
+                                          for u, x in v.get("users", {}).items()}}
+                      for h, v in hosts.items()}}
+
+
+def test_a_cut_that_would_reach_further_is_not_proposed():
+    # inner brings tool and its fragment; via `wide` the host cuts the fragment, via
+    # `outer` it does not. Detaching inner from outer leaves tool on (through wide) but
+    # without its fragment; cutting inner in the host file would switch tool off too.
+    prims = {"tool": {"halves": ["user"], "owns": {"f": ["user"]}}}
+    sets = {"inner": {"use": ["tool"]}, "outer": {"use": ["inner"]}, "wide": {"use": ["inner"], "off": ["tool/f"]}}
+    doc = build(prims, sets, {h: {"use": ["outer", "wide"], "users": {"ann": {}}} for h in ("a", "b")})
+    wide = {"op": "detach", "target": "set:outer", "args": ["inner"]}
+    cut = {"op": "off", "target": "host:a", "args": ["inner"]}
+    assert scope_heuristic.cut_matches(doc, wide, cut, ["host:a", "user:ann@a"]) is False
+    cut = {"op": "off", "target": "host:a", "args": ["tool/f"]}
+    assert scope_heuristic.cut_matches(doc, wide, cut, ["host:a", "user:ann@a"]) is True
+
+
+def test_the_heuristic_says_when_it_cannot_tell():
+    assert scope_heuristic.cut_matches(DOC, {"op": "unset", "target": "set:studio", "args": ["engine.extra"]},
+                                       {"op": "off", "target": "host:desktop", "args": ["tui"]}, []) is None
 
 
 EDITS = {  # repo: tests/fixtures/graph.json's repository
@@ -203,7 +89,7 @@ EDITS = {  # repo: tests/fixtures/graph.json's repository
         ({"op": "off", "target": "set:base", "args": ["tui/aliases"]}, "sets/base.toml", "off", ["tui/aliases"]),
         ({"op": "detach", "target": "set:studio", "args": ["engine"]}, "sets/studio.toml", "use", ["base"]),
         ({"op": "detach", "target": "user:alice", "args": ["studio"]}, "users/alice/user.toml", "use", []),
-        ({"op": "unset", "target": "set:studio", "args": ["engine.extra"]}, "sets/studio.toml", "engine.extra", None),
+        ({"op": "off", "target": "user:alice", "args": ["tui"]}, "users/alice/user.toml", "off", ["tui"]),
     ],
     "repo-roles": [
         ({"op": "detach", "target": "set:watch", "args": ["viewer"]}, "sets/watch.toml", "use", []),
@@ -219,10 +105,16 @@ def _edit_file(path, key, value):
     path.write_text(tomledit.edit(text, table or None, k, value, remove=value is None), encoding="utf-8")
 
 
+def _active(doc):
+    return {**{f"host:{h}": frozenset(v["active"]) for h, v in doc["hosts"].items()},
+            **{f"user:{u}@{h}": frozenset(x["active"]) for h, v in doc["hosts"].items()
+               for u, x in v["user_values"].items()}}
+
+
 @pytest.mark.skipif(shutil.which("nix") is None, reason="needs nix")
-def test_the_replica_predicts_what_the_compiler_gives(tmp_path):
+def test_the_heuristic_predicts_what_the_compiler_switches_on(tmp_path):
     """Each edit made for real on a copy of a fixture repo and compiled: every
-    destination's `on` nodes and values are what `simulate` said."""
+    destination's `on` nodes are what the heuristic said."""
     tests = ROOT / "nix" / "compiler" / "tests"
     setups = {
         "repo": ("[ {d}/modules/engine {d}/modules/tui ]".format(d=tests / "repo"), "null", '[ "desktop" "laptop" ]',
@@ -246,243 +138,341 @@ def test_the_replica_predicts_what_the_compiler_gives(tmp_path):
                          capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr[-2000:]
     for (fixture, op), new in zip(cases, json.loads(out.stdout)):
-        predicted = scope.simulate(load_fixture(fixture), op)
-        assert scope.results(new) == predicted, op
+        assert _active(new) == scope_heuristic.simulate(load_fixture(fixture), [op]), op
 
 
-# --- worked examples -----------------------------------------------------------------
+# --- the orchestration, with a fake evaluator ----------------------------------------
 
-def test_a_cut_in_a_shared_set_lists_who_it_changes_and_the_narrow_cuts():
-    doc = load_fixture("graph.json")
-    op = {"op": "off", "target": "set:studio", "args": ["tui"]}
-    w = scope.wide_effect(doc, op)
-    assert w["code"] == "graph_wide_effect" and w["message_key"] == "scope.graph_wide_effect"
+def drop(doc, dest, node):
+    """`doc` with `node` off in one result (host:H or user:U@H)."""
+    host = scope._host_of(dest)
+    view = doc["hosts"][host] if dest.startswith("host:") else doc["hosts"][host]["user_values"][dest[5:].split("@")[0]]
+    view["active"] = [n for n in view["active"] if n != node]
+    return doc
+
+
+# Which results an `off = ["tui"]` in each file reaches, in the fixture repo.
+REACHES = {"sets/studio.toml": ["host:desktop", "user:alice@desktop", "user:alice@laptop"],
+           "hosts/desktop/host.toml": ["host:desktop", "user:alice@desktop"],
+           "hosts/laptop/host.toml": ["user:alice@laptop"],
+           "users/alice/on/laptop.toml": ["user:alice@laptop"],
+           "users/alice/on/desktop.toml": ["user:alice@desktop"]}
+
+
+class FakeEv:
+    """The fixture repo's files, and a stand-in for the compiler: `off = [… "tui" …]` in
+    a file switches tui off where REACHES says (plus what `extra` adds)."""
+
+    def __init__(self, extra=None, fail=(), touch_sets=()):
+        self.extra = extra or {}
+        self.fail = fail
+        self.touch_sets = touch_sets  # files whose edit also changes a set (a top-level move)
+        self.calls = []
+
+    def read(self, path):
+        f = REPO / path
+        return f.read_text() if f.exists() else None
+
+    def evaluate(self, texts):
+        self.calls.append(sorted(texts))
+        if any(p in self.fail for p in texts):
+            return None
+        doc = copy.deepcopy(DOC)
+        for path, text in texts.items():
+            if '"tui"' in "".join(line for line in (text or "").splitlines() if line.startswith("off =")):
+                for dest in REACHES[path] + self.extra.get(path, []):
+                    drop(doc, dest, "tui")
+            if path in self.touch_sets:
+                doc["sets"]["old"]["off"] = doc["sets"]["old"]["off"] + ["tui"]
+        return doc
+
+
+def test_affects_and_the_alternatives_come_from_evaluations():
+    ev = FakeEv()
+    w = scope.wide_effect(DOC, OFF_TUI, ev)
     # alice on desktop gets studio from the host: she counts under host:desktop
     assert w["affects"] == ["host:desktop", "user:alice@laptop"]
     assert w["alternative"] == [{"op": "off", "target": "host:desktop", "args": ["tui"]},
                                 {"op": "off", "target": "user:alice@laptop", "args": ["tui"]}]
-    here = scope.wide_effect(doc, op, here="user:alice@laptop")
-    assert here["affects"] == w["affects"]
-    assert here["alternative"] == [{"op": "off", "target": "user:alice@laptop", "args": ["tui"]}]
+    assert w["unmatched"] == []
+    # the edit, then both alternatives in one round (they are on different machines)
+    assert ev.calls == [["sets/studio.toml"], ["hosts/desktop/host.toml", "users/alice/on/laptop.toml"]]
+
+
+def test_here_verifies_only_what_is_for_here():
+    ev = FakeEv()
+    w = scope.wide_effect(DOC, OFF_TUI, ev, here="user:alice@laptop")
+    assert w["affects"] == ["host:desktop", "user:alice@laptop"] and w["here"] == "user:alice@laptop"
+    assert w["alternative"] == [{"op": "off", "target": "user:alice@laptop", "args": ["tui"]}]
+    assert ev.calls == [["sets/studio.toml"], ["users/alice/on/laptop.toml"]]
     # the host is the machine: its user's own edit is "here" too
-    assert scope.wide_effect(doc, op, here="host:laptop")["alternative"] == here["alternative"]
+    assert scope.wide_effect(DOC, OFF_TUI, FakeEv(), here="host:laptop")["alternative"] == w["alternative"]
 
 
-def test_a_destination_that_already_cuts_the_node_is_not_affected():
-    doc = load_fixture("graph.json")
-    # desktop cuts tui/aliases already: only alice on laptop would change
-    assert scope.wide_effect(doc, {"op": "off", "target": "set:base", "args": ["tui/aliases"]}) is None
+def test_a_graph_already_evaluated_saves_the_edits_evaluation():
+    ev = FakeEv()
+    after = FakeEv().evaluate({"sets/studio.toml": 'off = ["tui"]\n'})
+    assert scope.wide_effect(DOC, OFF_TUI, ev, after=after)["affects"] == ["host:desktop", "user:alice@laptop"]
+    assert len(ev.calls) == 1  # only the round of alternatives
 
 
-def test_what_only_one_destination_switches_on_does_not_warn():
-    doc = load_fixture("graph.json")
-    # engine has no home half: only desktop's system has it on
-    assert scope.wide_effect(doc, {"op": "detach", "target": "set:studio", "args": ["engine"]}) is None
-    # alice gets studio from desktop's host file anyway: only laptop changes
-    assert scope.wide_effect(doc, {"op": "detach", "target": "user:alice", "args": ["studio"]}) is None
+def test_an_alternative_the_compiler_does_not_confirm_is_dropped():
+    # In this fake world the cut in desktop's host file also changes alice on laptop:
+    # it is not offered.
+    ev = FakeEv(extra={"hosts/desktop/host.toml": ["user:alice@laptop"]})
+    w = scope.wide_effect(DOC, OFF_TUI, ev, here="host:desktop")
+    assert w["alternative"] == [] and w["unmatched"] == [{"target": "host:desktop", "reason": "unverified"}]
+    assert len(ev.calls) == 2
 
 
-def test_a_union_value_has_no_narrow_alternative():
-    doc = load_fixture("graph.json")
-    w = scope.wide_effect(doc, {"op": "unset", "target": "set:studio", "args": ["engine.extra"]})
-    assert w["affects"] == ["host:desktop", "user:alice@laptop"]
-    assert w["alternative"] == []
-    assert w["unmatched"] == [{"target": "host:desktop", "reason": "union"},
-                              {"target": "user:alice@laptop", "reason": "union"}]
+def test_a_round_that_cannot_be_told_apart_is_evaluated_one_by_one():
+    # The cut in desktop's host file also moves something at the top level (a set): in
+    # one round nobody can say whose change that is, so each is evaluated alone, and
+    # only the one that changes nothing else is offered.
+    ev = FakeEv(touch_sets=("hosts/desktop/host.toml",))
+    w = scope.wide_effect(DOC, OFF_TUI, ev)
+    assert w["alternative"] == [{"op": "off", "target": "user:alice@laptop", "args": ["tui"]}]
+    assert w["unmatched"] == [{"target": "host:desktop", "reason": "unverified"}]
+    assert len(ev.calls) == 4  # the edit, the round, then each alternative alone
 
 
-def test_roles_count_like_any_other_path():
-    doc = load_fixture("graphs/roles.json")
-    w = scope.wide_effect(doc, {"op": "off", "target": "set:watch", "args": ["beacon"]})
-    assert w is None  # only laptop holds watch's server, the one part that brings beacon
-    w = scope.wide_effect(doc, {"op": "detach", "target": "set:watch", "args": ["viewer"]})
-    assert w["affects"] == ["host:desktop", "host:laptop", "host:media-box"]
+def test_an_alternative_that_does_not_evaluate_is_dropped():
+    w = scope.wide_effect(DOC, OFF_TUI, FakeEv(fail=("users/alice/on/laptop.toml",)))
+    assert w["alternative"] == [{"op": "off", "target": "host:desktop", "args": ["tui"]}]
+    assert w["unmatched"] == [{"target": "user:alice@laptop", "reason": "unverified"}]
 
 
-def _three_hosts(**host_values):
-    return build({"app": {"halves": ["system"]}},
-                 {"shared": {"use": ["app"], "values": {"app": {"port": 8080, "tags": ["a", "b"]}}}},
-                 {h: {"use": ["shared"], "values": host_values.get(h, {})} for h in ("a", "b", "c")},
-                 {"app.port": {"scope": "host", "default": 80}, "app.tags": {"scope": "host", "default": []},
-                  "app.name": {"scope": "host"}})
+def test_no_warning_when_the_edit_does_not_evaluate_or_reaches_one_destination():
+    assert scope.wide_effect(DOC, OFF_TUI, FakeEv(fail=("sets/studio.toml",))) is None
+    # desktop cuts tui/aliases already: only alice on laptop changes
+    ev = FakeEv()
+    ev.evaluate = lambda texts: drop(copy.deepcopy(DOC), "user:alice@laptop", "tui/aliases")
+    assert scope.wide_effect(DOC, {"op": "off", "target": "set:base", "args": ["tui/aliases"]}, ev) is None
 
 
-def test_unset_in_a_set_offers_the_value_each_destination_would_get():
-    doc = _three_hosts(a={"app": {"port": 9}})  # a decides its port itself
-    w = scope.wide_effect(doc, {"op": "unset", "target": "set:shared", "args": ["app.port"]})
-    assert w["affects"] == ["host:b", "host:c"]
-    assert w["alternative"] == [{"op": "set", "target": "host:b", "args": ["app.port", "80"]},
-                                {"op": "set", "target": "host:c", "args": ["app.port", "80"]}]
-    w = scope.wide_effect(doc, {"op": "unset", "target": "set:shared", "args": ["app.port"]}, here="host:c")
-    assert w["alternative"] == [{"op": "set", "target": "host:c", "args": ["app.port", "80"]}]
+def _values_without(texts):
+    doc = copy.deepcopy(DOC)
+    for h in doc["hosts"].values():
+        for view in [h, *h["user_values"].values()]:
+            for prim, slots in view["values"].items():
+                for name, slot in slots.items():
+                    if (prim, name) == ("engine", "extra"):
+                        slots[name] = dict(slot, value=[])
+    return doc
 
 
-def test_remove_from_a_single_list_offers_the_list_without_it():
-    doc = _three_hosts()
-    w = scope.wide_effect(doc, {"op": "remove", "target": "set:shared", "args": ["app.tags", "a"]}, here="host:a")
-    assert w["affects"] == ["host:a", "host:b", "host:c"]
-    assert w["alternative"] == [{"op": "set", "target": "host:a", "args": ["app.tags", '["b"]']}]
+def test_a_union_value_has_no_narrow_alternative_and_costs_no_round():
+    ev = FakeEv()
+    ev.evaluate = lambda texts: ev.calls.append(sorted(texts)) or _values_without(texts)
+    w = scope.wide_effect(DOC, {"op": "unset", "target": "set:studio", "args": ["engine.extra"]}, ev)
+    assert len(ev.calls) == 1
+    if w is not None:  # how many destinations show engine.extra is the fixture's
+        assert w["alternative"] == [] and {x["reason"] for x in w["unmatched"]} == {"union"}
 
 
-def test_a_value_left_undecided_has_no_narrow_alternative():
-    doc = build({"app": {"halves": ["system"]}},
-                {"shared": {"use": ["app"], "values": {"app": {"name": "x"}}}},
-                {h: {"use": ["shared"]} for h in ("a", "b")}, {"app.name": {"scope": "host"}})
-    w = scope.wide_effect(doc, {"op": "unset", "target": "set:shared", "args": ["app.name"]})
-    assert w["alternative"] == [] and {x["reason"] for x in w["unmatched"]} == {"unpredictable"}
+def test_proposals_on_one_machine_are_in_different_rounds_and_role_holders_alone():
+    before = {"hosts": {"a": {"roles": []}, "b": {"roles": []}, "c": {"roles": [{"set": "s", "role": "r"}]}}}
+    props = [{"for": d} for d in ("host:a", "user:u@a", "host:b", "host:c", "user:u@b")]
+    rounds = [[p["for"] for p in r] for r in scope._rounds(props, before)]
+    assert rounds == [["host:a", "host:b"], ["user:u@a", "user:u@b"], ["host:c"]]
 
 
-def test_a_user_file_read_on_several_hosts_warns():
-    prims = {"shell": {"halves": ["user"]}, "kit": {"halves": ["user"]}}
-    slots = {"shell.prompt": {"scope": "user", "default": ["$"]}}
-    user = {"use": ["shell", "kit"], "values": {"shell": {"prompt": [">", "#"]}}}
-    doc = build(prims, {}, {
-        "a": {"users": {"ann": dict(user)}},
-        "b": {"users": {"ann": dict(user, values_here={"shell": {"prompt": ["%"]}})}},  # decides it here
-        "c": {"users": {"ann": dict(user, off_here=["kit"])}},  # cuts it here
-    }, slots)
-    w = scope.wide_effect(doc, {"op": "remove", "target": "user:ann", "args": ["shell.prompt", "#"]})
-    assert w["affects"] == ["user:ann@a", "user:ann@c"]
-    assert w["alternative"] == [{"op": "set", "target": "user:ann@a", "args": ["shell.prompt", '[">"]']},
-                                {"op": "set", "target": "user:ann@c", "args": ["shell.prompt", '[">"]']}]
-    w = scope.wide_effect(doc, {"op": "detach", "target": "user:ann", "args": ["kit"]}, here="user:ann@b")
-    assert w["affects"] == ["user:ann@a", "user:ann@b"]
-    assert w["alternative"] == [{"op": "off", "target": "user:ann@b", "args": ["kit"]}]
-    # host and user@host files are one destination each
-    for target in ("host:a", "user:ann@a"):
-        assert scope.wide_effect(doc, {"op": "detach", "target": target, "args": ["kit"]}) is None
+def test_a_host_whose_only_change_is_an_error_goes_with_its_users():
+    def entry(h, u, **kw):
+        return {"host": h, "user": u, "on": [], "off": [], "values": [], "roles": {"gained": [], "lost": []},
+                "errors": {"new": [], "fixed": []}, "warnings": {"new": [], "fixed": []}, "legacy_debt": None, **kw}
+    changes = {"host:laptop": entry("laptop", None, errors={"new": [], "fixed": [{"code": "scope"}]}),
+               "user:alice@laptop": entry("laptop", "alice", off=[{"node": "engine"}]),
+               "host:desktop": entry("desktop", None, errors={"new": [{"code": "x"}], "fixed": []})}
+    got = scope._destinations(changes, None, DOC)
+    assert got == {"user:alice@laptop": ["host:laptop", "user:alice@laptop"], "host:desktop": ["host:desktop"]}
 
 
-def test_a_cut_that_would_reach_further_is_not_offered():
-    # inner brings tool and its fragment; via `wide` the host cuts the fragment, via
-    # `outer` it does not. Detaching inner from outer leaves tool on (through wide) but
-    # without its fragment; cutting inner in the host file would switch tool off too.
-    prims = {"tool": {"halves": ["user"], "owns": {"f": ["user"]}}}
-    sets = {"inner": {"use": ["tool"]}, "outer": {"use": ["inner"]}, "wide": {"use": ["inner"], "off": ["tool/f"]}}
-    doc = build(prims, sets, {h: {"use": ["outer", "wide"], "users": {"ann": {}}} for h in ("a", "b")})
-    w = scope.wide_effect(doc, {"op": "detach", "target": "set:outer", "args": ["inner"]})
-    assert w["affects"] == ["host:a", "host:b"]
-    assert w["alternative"] == []
-    assert w["unmatched"] == [{"target": "host:a", "reason": "not_equal"}, {"target": "host:b", "reason": "not_equal"}]
+@pytest.mark.parametrize("op, target, yes", [
+    ("off", "set:s", True), ("detach", "set:s", True), ("unset", "set:s", True), ("remove", "set:s", True),
+    ("off", "user:u", True), ("detach", "user:u", True), ("unset", "user:u", True), ("remove", "user:u", True),
+    ("attach", "set:s", False), ("set", "set:s", False), ("add", "set:s", False), ("on", "set:s", False),
+    ("off", "host:h", False), ("off", "user:u@h", False), ("detach", "host:h", False),
+])
+def test_only_narrowing_ops_on_shared_files_are_looked_at(op, target, yes):
+    assert scope.narrowing(op, target) is yes
+    if not yes:
+        ev = FakeEv()
+        assert scope.wide_effect(DOC, {"op": op, "target": target, "args": ["x"]}, ev) is None and ev.calls == []
 
 
-def test_a_user_may_not_cut_what_has_no_home_half():
-    # the host brings svc without its user fragment (through `hs`); ann's own kit
-    # brings it with it. Cutting svc in kit takes the fragment from ann's homes, but
-    # ann may not write `off svc` (no home half).
-    prims = {"svc": {"halves": ["system"], "owns": {"cfg": ["user"]}}}
-    doc = build(prims, {"kit": {"use": ["svc"]}, "hs": {"use": ["svc"], "off": ["svc/cfg"]}},
-                {h: {"use": ["hs"], "users": {"ann": {"use": ["kit"]}}} for h in ("a", "b")})
-    w = scope.wide_effect(doc, {"op": "off", "target": "set:kit", "args": ["svc"]})
-    assert w["affects"] == ["user:ann@a", "user:ann@b"]
-    assert w["alternative"] == [] and {x["reason"] for x in w["unmatched"]} == {"user_scope"}
-
-
-def test_ops_outside_the_rule_never_warn():
-    doc = load_fixture("graph.json")
-    for op in ({"op": "attach", "target": "set:studio", "args": ["tui"]},
-               {"op": "set", "target": "set:studio", "args": ["engine.access", "false"]},
-               {"op": "on", "target": "set:studio", "args": ["tui"]},
-               {"op": "off", "target": "user:alice", "args": ["tui"]},
-               {"op": "off", "target": "set:nowhere", "args": ["tui"]}):
-        assert scope.wide_effect(doc, op) is None, op
+@pytest.mark.parametrize("raw, ok", [("host:desktop", True), ("user:alice@laptop", True), ("user:alice", False),
+                                     ("set:studio", False), ("desktop", False), ("host:", False)])
+def test_here_is_a_destination(raw, ok):
+    if ok:
+        assert scope.check_here(raw) == raw
+    else:
+        with pytest.raises(AriadneError) as e:
+            scope.check_here(raw)
+        assert e.value.code == "graph_bad_here"
 
 
 @pytest.mark.parametrize("lang", ["en", "es"])
 def test_the_message_names_what_it_changes(lang):
     i18n.set_lang(lang)
-    doc = load_fixture("graph.json")
-    w = scope.wide_effect(doc, {"op": "unset", "target": "set:studio", "args": ["engine.extra"]})
+    w = scope.wide_effect(DOC, OFF_TUI, FakeEv(), here="host:laptop")
     text = scope.message(w)
-    assert "host:desktop, user:alice@laptop" in text and "{" not in text
-    w = scope.wide_effect(doc, {"op": "off", "target": "set:studio", "args": ["tui"]}, here="host:laptop")
-    assert "off user:alice@laptop tui" in scope.message(w)
+    assert "host:desktop, user:alice@laptop" in text and "off user:alice@laptop tui" in text and "{" not in text
+    for reason in ("union", "unpredictable", "not_equal", "user_scope", "unverified"):
+        line = scope.message(dict(w, alternative=[], unmatched=[{"target": "host:x", "reason": reason}]))
+        assert "host:x" in line and "{" not in line, reason
 
 
 def test_the_warning_is_plain_json():
-    doc = load_fixture("graph.json")
-    w = scope.wide_effect(doc, {"op": "off", "target": "set:studio", "args": ["tui"]})
+    w = scope.wide_effect(DOC, OFF_TUI, FakeEv())
     assert json.loads(json.dumps(w)) == w
-    assert scope.owners(doc, "set:studio") == []  # #9: no owner field yet
+    assert scope.owners(DOC, "set:studio") == []  # #9: no owner field yet
 
 
-# --- properties over random documents ------------------------------------------------
+# --- end to end, with the compiler ---------------------------------------------------
 
-def _machines(doc, s):
-    """The destinations that use set `s` (used_by, a user the host already brings it to
-    folded into the host)."""
-    hosts = {x["host"] for x in doc["sets"][s]["used_by"] if x["user"] is None}
-    return {f"host:{x['host']}" if x["host"] in hosts else f"user:{x['user']}@{x['host']}"
-            for x in doc["sets"][s]["used_by"]}
+def git(root, *argv):
+    return subprocess.run(["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *argv],
+                          capture_output=True, text=True, check=True).stdout
 
 
-def test_random_documents_warn_sometimes():
-    n = sum(1 for doc in RANDOM for _, w in warnings_of(doc) if w)
-    assert n > 50  # the properties below are not vacuous
+FLAKE = '''{
+  inputs.ariadne.url = "path:ROOT";
+  outputs = { ariadne, ... }:
+    let c = ariadne.lib.compiler { lib = ariadne.inputs.nixpkgs.lib; root = ./.; namespace = "t"; language = "en";
+                                   primitives = [ ./modules/engine ./modules/tui ]; spec = null; };
+    in { ariadne.graph = c.graph [ "desktop" "laptop" ]; };
+}
+'''
 
 
-def test_a_set_one_destination_uses_never_warns():
-    for doc in RANDOM:
-        for op, w in warnings_of(doc):
-            if op["target"].startswith("set:") and len(_machines(doc, op["target"][4:])) <= 1:
-                assert w is None, op
+@pytest.fixture
+def flake(tmp_path, monkeypatch):
+    """The compiler's fixture repo as a flake in a git repository of its own."""
+    import tempfile
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    monkeypatch.setenv("TMPDIR", str(tmp))
+    monkeypatch.setattr(tempfile, "tempdir", None)
+    root = tmp_path / "flake"
+    shutil.copytree(REPO, root)
+    (root / "flake.nix").write_text(FLAKE.replace("ROOT", str(ROOT)))
+    git(root, "init", "-q")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "start")
+    yield root
+    assert git(root, "worktree", "list", "--porcelain").count("worktree ") == 1  # scratch checkouts are gone
+    assert list(tmp.iterdir()) == []
 
 
-def test_affects_lists_only_destinations_whose_result_changes():
-    for doc in RANDOM:
-        before = scope.results(doc)
-        for op, w in warnings_of(doc):
-            if not w:
-                continue
-            after = scope.simulate(doc, op)
-            assert len(w["affects"]) >= 2
-            for d in w["affects"]:
-                host = d.split("@")[1] if d.startswith("user:") else d[5:]
-                mine = [r for r in before if r == d or (d.startswith("host:") and r.endswith("@" + host))]
-                assert any(before[r] != after[r] for r in mine), (op, d)
+def run(flake, *argv, stdin=None, monkeypatch=None):
+    if stdin is not None:
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(stdin)))
+    code, out = ariadne("--flake", str(flake), *argv)
+    return code, (json.loads(out) if "--json" in argv else out)
 
 
-def test_affects_never_includes_a_destination_that_already_cuts_the_node():
-    for doc in RANDOM:
-        for op, w in warnings_of(doc):
-            if not w or op["op"] not in ("off", "detach"):
-                continue
-            node = op["args"][0]
-            for d in w["affects"]:
-                if d.startswith("host:"):
-                    assert node not in doc["hosts"][d[5:]]["off"], (op, d)
-                else:
-                    u, h = d[5:].split("@")
-                    x = doc["hosts"][h]["user_values"][u]["off_by_file"]
-                    assert node not in doc["hosts"][h]["off"] + x["user"] + x["user@host"], (op, d)
+def counting(monkeypatch, flake):
+    """Count the graph's evaluations: in the flake itself, and in scratch checkouts."""
+    seen = {"main": 0, "scratch": 0}
+    real = graph.load
+
+    def load(cfg):
+        seen["main" if Path(cfg.repo) == flake else "scratch"] += 1
+        return real(cfg)
+    monkeypatch.setattr(graph, "load", load)
+    return seen
 
 
-def test_the_alternative_for_here_changes_only_here():
-    checked = 0
-    for doc in RANDOM:
-        before = scope.results(doc)
-        for op, w in warnings_of(doc):
-            if not w:
-                continue
-            wide = scope.simulate(doc, op)
-            for d in w["affects"]:
-                alt = scope.wide_effect(doc, op, here=d)["alternative"]
-                if not alt:
-                    continue
-                got = scope.simulate(doc, alt)
-                host = d.split("@")[1] if d.startswith("user:") else d[5:]
-                for r in before:
-                    here = r == d or (d.startswith("host:") and (r == d or r.endswith("@" + host)))
-                    assert got[r] == (wide[r] if here else before[r]), (op, d, r)
-                checked += 1
-    assert checked > 50
+@needs_nix
+def test_spec_warns_with_alternatives_the_compiler_confirmed(flake, monkeypatch):
+    seen = counting(monkeypatch, flake)
+    before = (flake / "sets/studio.toml").read_text()
+    code, doc = run(flake, "spec", "off", "set:studio", "tui", "--json")
+    assert code == 0 and doc["written"] is False
+    [w] = doc["warnings"]
+    assert w["code"] == "graph_wide_effect" and w["affects"] == ["host:desktop", "user:alice@laptop"]
+    assert w["alternative"] == [{"op": "off", "target": "host:desktop", "args": ["tui"]},
+                                {"op": "off", "target": "user:alice@laptop", "args": ["tui"]}]
+    assert w["message"] == scope.message(w)
+    assert (flake / "sets/studio.toml").read_text() == before
+    assert seen == {"main": 1, "scratch": 2}  # before; the edit and one round of alternatives
+    code, text = run(flake, "spec", "off", "set:studio", "tui")
+    assert "warning: off on set:studio (tui) changes 2 destinations" in text
 
 
-def test_every_affected_destination_has_an_alternative_or_a_reason():
-    for doc in RANDOM:
-        for op, w in warnings_of(doc):
-            if w:
-                covered = {o["target"] for o in w["alternative"]} | {x["target"] for x in w["unmatched"]}
-                for d in w["affects"]:
-                    host = d.split("@")[1] if d.startswith("user:") else d[5:]
-                    assert d in covered or any(t.endswith("@" + host) for t in covered), (op, d)
+@needs_nix
+def test_spec_yes_still_writes_and_its_check_is_the_edits_evaluation(flake, monkeypatch):
+    seen = counting(monkeypatch, flake)
+    code, doc = run(flake, "spec", "off", "set:studio", "tui", "--here", "user:alice@laptop", "--yes", "--json")
+    assert code == 0 and doc["written"] is True
+    assert 'off = ["tui"]' in (flake / "sets/studio.toml").read_text()
+    [w] = doc["warnings"]
+    assert w["here"] == "user:alice@laptop"
+    assert w["alternative"] == [{"op": "off", "target": "user:alice@laptop", "args": ["tui"]}]
+    assert seen == {"main": 2, "scratch": 1}  # before and the check; one round, for here
+    code, doc = run(flake, "spec", "off", "set:studio", "tui", "--here", "set:studio", "--json")
+    assert code == 2 and doc["error"]["code"] == "graph_bad_here"
+
+
+@needs_nix
+def test_the_state_includes_uncommitted_changes(flake, monkeypatch):
+    # alice already cuts tui on laptop, not committed (a new file Git was told about)
+    (flake / "users/alice/on").mkdir(parents=True)
+    (flake / "users/alice/on/laptop.toml").write_text('off = ["tui"]\n')
+    git(flake, "add", "--intent-to-add", "users/alice/on/laptop.toml")
+    code, doc = run(flake, "spec", "off", "set:studio", "tui", "--json")
+    assert code == 0 and doc["warnings"] == []  # only desktop changes now
+    # checked on HEAD instead, laptop changes too
+    code, doc = run(flake, "spec", "off", "set:studio", "tui", "--base", "HEAD", "--json")
+    assert code == 0 and doc["warnings"][0]["affects"] == ["host:desktop", "user:alice@laptop"]
+
+
+@needs_nix
+def test_a_batch_warns_per_edit_with_its_index_and_here(flake, monkeypatch):
+    edits = [{"op": "attach", "target": "host:laptop", "args": ["tui"]},
+             {"op": "off", "target": "set:studio", "args": ["tui"], "here": "host:desktop"},
+             {"op": "unset", "target": "set:studio", "args": ["engine.extra"]}]
+    code, doc = run(flake, "spec", "batch", "--json", stdin=edits, monkeypatch=monkeypatch)
+    assert code == 0, doc
+    by_index = {w["index"]: w for w in doc["warnings"]}
+    assert set(by_index) <= {1, 2} and 1 in by_index
+    assert by_index[1]["alternative"] == [{"op": "off", "target": "host:desktop", "args": ["tui"]}]
+    if 2 in by_index:
+        assert by_index[2]["alternative"] == [] and {x["reason"] for x in by_index[2]["unmatched"]} == {"union"}
+    code, doc = run(flake, "spec", "batch", "--json", stdin=[dict(edits[1], here="set:studio")], monkeypatch=monkeypatch)
+    assert code == 2 and doc["error"]["code"] == "graph_batch_invalid" and doc["error"]["index"] == 0
+
+
+@needs_nix
+@pytest.mark.parametrize("op", [OFF_TUI, {"op": "detach", "target": "set:studio", "args": ["base"]},
+                                {"op": "detach", "target": "set:studio", "args": ["engine"]}])
+def test_every_alternative_offered_changes_only_its_destination_as_the_edit_does(flake, monkeypatch, op):
+    """Independently of the warning's own check: apply the edit, and each alternative,
+    for real in clones of the flake, and compare the graphs."""
+    code, doc = run(flake, "spec", op["op"], op["target"], *op["args"], "--json")
+    assert code == 0
+    [w] = doc["warnings"]
+    assert w["alternative"], w
+    clones = []
+
+    def graph_after(edits):
+        clone = flake.parent / f"clone-{len(clones)}"
+        clones.append(clone)
+        git(flake.parent, "clone", "-q", str(flake), str(clone))
+        monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(edits)))
+        assert ariadne("--flake", str(clone), "spec", "batch", "--yes", "--json")[0] == 0
+        return graph.load(Config(repo=clone))
+
+    before = graph.load(Config(repo=flake))
+    wide = scope._changes(before, graph_after([op]))
+    for alt in w["alternative"]:
+        got = scope._changes(before, graph_after([alt]))
+        host = scope._host_of(alt["target"])
+        assert got and all(scope._host_of(r) == host for r in got), (alt, sorted(got))
+        for r in got:
+            assert scope._effect(got[r]) == scope._effect(wide[r]), (alt, r)
+        if alt["target"].startswith("host:"):
+            assert set(got) == {r for r in wide if scope._host_of(r) == host}
+    for clone in clones:
+        shutil.rmtree(clone)

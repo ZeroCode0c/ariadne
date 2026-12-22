@@ -1,60 +1,58 @@
-r"""Scope warning: an edit of a shared file that reaches more than one destination.
-
-`wide_effect(doc, op, here=None)` is pure: it reads the graph document (schema 2, as
-`ariadne graph --json` gives it) and one edit `{op, target, args}` as `spec` and
-`spec batch` take it, and returns None or the warning `graph_wide_effect` (SPEC §1.4,
-"Scope of an edit"). It writes nothing and evaluates nothing; `spec` calls it before
-writing and puts what it returns in its JSON as `warnings` (CONTRACT §3).
+r"""Scope warning: an edit of a shared file that changes more than one destination
+(docs/SPEC.md §1.4, "Scope of an edit").
 
 **Destinations.** What an edit can change is the result of a machine: `host:H` (the
 system, and everything the host file gives its users) and `user:U@H` (what U brings
 themselves on H). A user's result counts under `host:H` when the host's own tree
 reaches the edited set (a cut in the host file reaches its users too), and under
-`user:U@H` otherwise; that is the granularity of `sets[S].used_by`, with a user who
-also gets the set from the host folded into the host. A host file is one destination,
-so `host:H` and `user:U@H` targets never warn; `user:U` (its `user.toml`, read on
-every host that has U) and `set:S` may.
+`user:U@H` otherwise. A host file is one destination, so `host:H` and `user:U@H`
+targets never warn; `set:S` and `user:U` (its `user.toml`, read on every host that has
+U) may.
 
-**When it fires.** `off`, `detach`, `unset` and `remove` on `set:S`, and `detach` and
-`remove` on `user:U`, when the results of two or more destinations change. "Change" is
-computed, not guessed: the destination's `on` nodes before and after (a small replica
-of the compiler's reachability, `walk.nix`, below) and the value of each of its slots
-(from its layers in the document). A destination that already cuts the node, or whose
-own file already decides the slot, does not change and is not listed.
+**When it fires.** `off`, `detach`, `unset` and `remove` (the narrowing ops) on
+`set:S` or `user:U`, when the results of two or more destinations change.
 
-**Alternative.** For each affected destination, the narrow edit that gives it the same
-result and leaves every other destination alone, written in its own file: a cut
-(`off NODE`) for structural edits, an override (`set P.S VALUE` with the value the slot
-would get) for values. A narrow edit is only offered when it reproduces exactly what
-the wide edit does to that destination (checked with the same replica); otherwise the
-destination is listed in `unmatched` with a reason:
-  union        a `union` list cannot lose an item from a nearer file (every layer adds)
-  unpredictable  after the edit the slot would have no value or a conflict
-  user_scope   a user may not cut a node without a home half (graph_wrong_scope)
-  not_equal    the cut would also switch off what arrives by another path
-With `here` (the destination the caller is on), `alternative` holds only the edits for
-`here` (for `user:U@H`, the host's edit when the host brings it; for `host:H`, every
-edit on that machine): "do it only here".
+**Everything it reports comes from the compiler.** `affects` is computed by evaluating
+the graph with the edit applied (in a scratch checkout, never the caller's files) and
+comparing it with the graph before (`diff.py`): the destinations with a change entry,
+folded as above. An alternative is a narrow edit in one destination's own file: a cut
+(`off NODE`) for `off`/`detach`, an override (`set P.S VALUE`, VALUE read from the
+evaluated graph) for `unset`/`remove`. A small Python model of reachability
+(`scope_heuristic.py`) may only *propose* cuts, and drop those it already knows switch
+off more (`not_equal`); every alternative offered is **verified** by evaluating the
+graph with it and checking with `diff.py` that it changes its destination exactly as
+the wide edit does there and changes no other destination. One that does not, or
+whose evaluation fails, goes to `unmatched` with reason `unverified`.
 
-**Limits of the replica.** Values read from a role's holders (layer source `role`) are
-taken as the document gives them: an edit that changes the holder's own value is not
-followed to the hosts that read it (their result counts as changed only if the read
-itself is lost). Values the Nix spec gives a file are layers like any other; `spec`
-refuses TOML edits of them before this matters.
+**Cost.** For one narrowing edit: one evaluation of the edit (none for a single `spec
+--yes` that was written: its own check is that graph), then one evaluation per round
+of alternatives. Alternatives on different machines are verified together in one
+round (an edit in a host's or a user@host's own file reaches only that machine); a
+machine with several alternatives (its host and a user on it) needs as many rounds,
+and a machine that holds a role (whose values others read) is verified alone. With
+`--here` only the alternatives for `here` are proposed and verified. A round whose
+result cannot be told apart (it touches a machine outside the round, or role holders)
+is evaluated again one alternative at a time. Nothing is evaluated for edits that are
+not narrowing ops on `set:S` or `user:U`.
 
-**Owner (#9, deferred).** Who owns a set is not in the graph yet; when it is, `owners()`
-returns them and the warning gains `owners` (whom to ask). Nothing reads it today.
+**Owner (#9, deferred).** Who owns a set is not in the graph yet; when it is,
+`owners()` returns them and the warning gains `owners`. Nothing reads it today.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
-from ariadne import tomledit
+from . import diff as diff_
+from . import scope_heuristic, tomledit
+from .core import AriadneError, t
 
 CODE = "graph_wide_effect"
 MESSAGE_KEY = "scope.graph_wide_effect"
-WIDE_OPS = {"set": ("off", "detach", "unset", "remove"), "user": ("detach", "remove")}
+NARROWING = ("off", "detach", "unset", "remove")
+SHARED = ("set", "user")
+NOWHERE = Path("/nonexistent/ariadne-scope")  # plan_edit's repo when every text is given
 
 
 def owners(doc, target: str) -> list[str]:
@@ -62,451 +60,281 @@ def owners(doc, target: str) -> list[str]:
     return []
 
 
-# --- the world: what reachability reads ---------------------------------------------
-
-def _catalog_nodes(doc) -> dict:
-    """name -> {"node": primitive|owned, "home": bool, "owns": [names]}."""
-    out = {}
-    for p in doc["catalog"]:
-        out[p["name"]] = {"node": "primitive", "home": "user" in p["halves"],
-                          "owns": [o["name"] for o in p.get("owns", [])]}
-        for o in p.get("owns", []):
-            out[o["name"]] = {"node": "owned", "home": "user" in o["halves"], "owns": []}
-    return out
+def narrowing(op: str, target: str) -> bool:
+    """An edit the warning looks at: a narrowing op on `set:S` or `user:U`."""
+    kind, _, rest = target.partition(":")
+    return op in NARROWING and kind in SHARED and not (kind == "user" and "@" in rest)
 
 
-def _world(doc) -> dict:
-    """The parts of the document reachability depends on, as plain mutable lists."""
-    sets = {s: {"use": list(v["use"]), "off": list(v["off"])} for s, v in doc["sets"].items()}
-    parts = {f"{s}/{r}": {"set": s, "use": list(x["use"])}
-             for s, v in doc["sets"].items() for r, x in (v.get("roles") or {}).items()}
-    hosts = {}
-    for h, v in doc["hosts"].items():
-        hosts[h] = {
-            "use": list(v["use"]), "off": list(v["off"]),
-            "take": {(x["set"], x["role"]) for x in v.get("roles", [])},
-            "users": {u: {"use": {k: list(x) for k, x in uv["use_by_file"].items()},
-                          "off": {k: list(x) for k, x in uv["off_by_file"].items()}}
-                      for u, uv in v["user_values"].items()},
-        }
-    return {"sets": sets, "parts": parts, "hosts": hosts, "nodes": _catalog_nodes(doc)}
+def check_here(raw: str) -> str:
+    """`--here TARGET`: `host:H` or `user:U@H`. Raises AriadneError graph_bad_here."""
+    from .ops import parse_target
+    try:
+        kind, _ = parse_target(raw)
+    except AriadneError:
+        kind = None
+    if kind not in ("host", "user@host"):
+        raise AriadneError("graph_bad_here", t("graph.bad_here", target=raw))
+    return raw
 
 
-def _children(world, host: str, name: str) -> tuple[list[str], list[str]]:
-    """(what a node leads to, what it cuts below itself), as walk.nix's childrenOf."""
-    if name in world["sets"]:
-        s = world["sets"][name]
-        taken = [f"{name}/{r}" for (set_, r) in sorted(world["hosts"][host]["take"]) if set_ == name
-                 and f"{name}/{r}" in world["parts"]]
-        return s["use"] + taken, s["off"]
-    if name in world["parts"]:
-        return world["parts"][name]["use"], []
-    node = world["nodes"].get(name)
-    return (node["owns"] if node else []), []
+# --- destinations and what changes in them ------------------------------------------
 
-
-def _known(world, name: str) -> bool:
-    return name in world["sets"] or name in world["parts"] or name in world["nodes"]
-
-
-def _reach(world, host: str, roots: list[str], cuts: list[str]) -> set[str]:
-    """Every node reachable from `roots`: a node is reached if one path to it passes no
-    cut; a set's `off` applies below it; cycles stop. The replica of walk.nix (only the
-    names reached: `via` and `file` do not change what is on)."""
-    reached: set[str] = set()
-    seen: set[tuple[str, frozenset]] = set()
-
-    def visit(name, path, cs):
-        if name in cs or name in path:
-            return
-        key = (name, cs)
-        if key in seen:
-            return
-        seen.add(key)
-        reached.add(name)
-        names, own_cuts = _children(world, host, name)
-        below = cs | frozenset(own_cuts)
-        for c in names:
-            if _known(world, c):
-                visit(c, path | {name}, below)
-
-    for r in roots:
-        if _known(world, r):
-            visit(r, frozenset(), frozenset(cuts))
-    return reached
-
-
-def _is_set_like(world, name: str) -> bool:
-    return name in world["sets"] or name in world["parts"]
-
-
-def _trees(world, host: str) -> dict:
-    """{"host": reached, "on": active, "users": {u: (reached, active)}} for one host,
-    as resolve.nix: a user walks the host's roots plus their own, under both cuts."""
-    h = world["hosts"][host]
-    reached = _reach(world, host, h["use"], h["off"])
-    host_on = {n for n in reached if not _is_set_like(world, n)}
-    users = {}
-    for u, x in h["users"].items():
-        own_use = x["use"].get("user", []) + x["use"].get("user@host", [])
-        own_off = x["off"].get("user", []) + x["off"].get("user@host", [])
-        r = _reach(world, host, h["use"] + own_use, h["off"] + own_off)
-        on = {n for n in r if not _is_set_like(world, n)
-              and (world["nodes"].get(n, {}).get("home") or n in host_on)}
-        users[u] = (r, on)
-    return {"host": reached, "on": host_on, "users": users}
-
-
-# --- values ---------------------------------------------------------------------------
-
-class _Unknown:
-    """A slot whose value the edit leaves undecided (no layer left, or a conflict)."""
-
-    def __eq__(self, other):
-        return isinstance(other, _Unknown)
-
-    def __hash__(self):
-        return 0
-
-    def __repr__(self):
-        return "<unknown>"
-
-
-UNKNOWN = _Unknown()
-
-
-def _merge_of(doc, ref: str) -> str:
-    p, _, s = ref.partition(".")
-    for c in doc["catalog"]:
-        if c["name"] == p and s in c["slots"]:
-            return c["slots"][s]["merge"]
-    return "single"
-
-
-def _scope_of(doc, ref: str) -> str | None:
-    p, _, s = ref.partition(".")
-    for c in doc["catalog"]:
-        if c["name"] == p and s in c["slots"]:
-            return c["slots"][s]["scope"]
-    return None
-
-
-def _layer_node(layer) -> str | None:
-    """The set or role part a level-1 layer comes from (the end of its `via`)."""
-    src = layer["source"]
-    if src["kind"] in ("set", "role") and src.get("via"):
-        return src["via"][-1]
-    return None
-
-
-def _contains(world, a: str, b: str) -> bool:
-    """Set (or role part) `a` contains `b`, ignoring cuts: who is nearer (resolve.nix,
-    roles.nix `next`). A role part contains its own set."""
-    def nxt(n):
-        if n in world["parts"]:
-            x = world["parts"][n]
-            us = [u for u in x["use"] if u in world["sets"]]
-            return [x["set"]] + us + [p for u in us for p in world["parts"] if p.startswith(u + "/")]
-        if n in world["sets"]:
-            us = [u for u in world["sets"][n]["use"] if u in world["sets"]]
-            return us + [p for u in us for p in world["parts"] if p.startswith(u + "/")]
-        return []
-    seen, stack = set(), list(nxt(a))
-    while stack:
-        n = stack.pop()
-        if n == b:
-            return True
-        if n not in seen:
-            seen.add(n)
-            stack += nxt(n)
-    return False
-
-
-def _key(v):
-    return json.dumps(v, sort_keys=True)
-
-
-def _resolve(world, merge: str, layers) -> object:
-    """A slot's value from the layers that remain, by the rules of SPEC §2.3: `union`
-    adds every layer's items (returned as the sorted JSON of each, compared as a set);
-    `single` takes the highest level, and among sets the nearest (not contained by
-    another one that gives it); several values left there, or none, are UNKNOWN."""
-    if merge == "union":
-        items: dict[str, object] = {}
-        for lay in layers:
-            for x in (lay["value"] if isinstance(lay["value"], list) else [lay["value"]]):
-                items.setdefault(_key(x), x)
-        return sorted(items, key=str)  # compared as a set of items
-    top = max((lay["level"] for lay in layers), default=None)
-    if top is None:
-        return UNKNOWN
-    at = [lay for lay in layers if lay["level"] == top]
-    if top == 1:
-        nodes = [_layer_node(lay) for lay in at]
-        at = [lay for lay, n in zip(at, nodes)
-              if not any(m != n and m is not None and n is not None and _contains(world, m, n) for m in nodes)]
-    values = {_key(lay["value"]) for lay in at}
-    return json.loads(values.pop()) if len(values) == 1 else UNKNOWN
-
-
-def _slot_now(merge: str, slot):
-    if merge == "union":
-        return sorted({_key(x) for x in (slot["value"] or [])}, key=str) if slot.get("defined") else UNKNOWN
-    return slot["value"] if slot.get("defined") else UNKNOWN
-
-
-def _values_after(world, doc, values: dict, keep, edits) -> dict:
-    """{P.S: value} for one destination's slots, after dropping the layers `keep`
-    refuses and passing the rest through `edits` (`(ref, layers) -> layers`)."""
-    out = {}
-    for p, slots in values.items():
-        for s, slot in slots.items():
-            ref = f"{p}.{s}"
-            merge = _merge_of(doc, ref)
-            layers = [lay for lay in slot["layers"] if keep(lay)]
-            for e in edits:
-                layers = e(ref, layers)
-            same = len(layers) == len(slot["layers"]) and all(a is b for a, b in zip(layers, slot["layers"]))
-            out[ref] = _slot_now(merge, slot) if same else _resolve(world, merge, layers)
-    return out
-
-
-# --- results of every destination ----------------------------------------------------
-
-def _results(doc, world, value_edits=()) -> dict:
-    """{dest: (frozenset of on nodes, {P.S: value})} for every `host:H` and `user:U@H`
-    under `world` and `value_edits` (`(host, user, ref, layers) -> layers`)."""
-    out = {}
-    for h, hv in doc["hosts"].items():
-        tr = _trees(world, h)
-        keep = (lambda reached: (lambda lay: _layer_node(lay) is None or _layer_node(lay) in reached))
-        out[f"host:{h}"] = (frozenset(tr["on"]),
-                            _values_after(world, doc, hv["values"], keep(tr["host"]), _bind(value_edits, h, None)))
-        for u, uv in hv["user_values"].items():
-            r, on = tr["users"].get(u, (set(), set()))
-            out[f"user:{u}@{h}"] = (frozenset(on),
-                                    _values_after(world, doc, uv["values"], keep(r), _bind(value_edits, h, u)))
-    return out
-
-
-def _bind(value_edits, host, user):
-    return [lambda ref, layers, e=e: e(host, user, ref, layers) for e in value_edits]
-
-
-# --- the edit -------------------------------------------------------------------------
-
-def _target(raw: str):
-    kind, _, rest = raw.partition(":")
-    if kind == "user" and "@" in rest:
-        u, _, h = rest.partition("@")
-        return "user@host", {"user": u, "host": h}
-    return kind, {kind: rest}
-
-
-def _file(doc, kind: str, names: dict) -> str:
-    return doc["files"][kind].replace("{host}", names.get("host", "")) \
-        .replace("{user}", names.get("user", "")).replace("{set}", names.get("set", ""))
-
-
-def _apply(doc, world, op: str, kind: str, names: dict, args: list):
-    """The world after a structural edit, or the value edit to apply to layers."""
-    if op in ("off", "detach") and kind == "set":
-        s = world["sets"][names["set"]]
-        if op == "off":
-            s["off"].append(args[0])
-        else:
-            s["use"] = [n for n in s["use"] if n != args[0]]
-        return None
-    if op == "detach" and kind == "user":
-        for h in world["hosts"].values():
-            x = h["users"].get(names["user"])
-            if x:
-                x["use"]["user"] = [n for n in x["use"].get("user", []) if n != args[0]]
-        return None
-    if op == "off" and kind == "host":
-        world["hosts"][names["host"]]["off"].append(args[0])
-        return None
-    if op == "off" and kind == "user@host":
-        x = world["hosts"][names["host"]]["users"][names["user"]]
-        x["off"]["user@host"] = x["off"].get("user@host", []) + [args[0]]
-        return None
-    if op in ("unset", "remove"):
-        ref = args[0]
-        path = _file(doc, kind, names)
-
-        def mine(lay):
-            src = lay["source"]
-            if kind == "set":  # the set's common part, not a role's
-                return src["kind"] == "set" and src.get("set") == names["set"] and "role" not in src
-            return src["kind"] == "file" and src.get("path") == path
-
-        def edit(host, user, r, layers):
-            if r != ref:
-                return layers
-            out = []
-            for lay in layers:
-                if not mine(lay):
-                    out.append(lay)
-                elif op == "remove":
-                    out.append(dict(lay, value=[x for x in lay["value"] if x != args[1]])
-                               if isinstance(lay["value"], list) and args[1] in lay["value"] else lay)
-            return out
-        return edit
-    if op == "set" and kind in ("host", "user@host"):
-        # Only what the narrow alternative needs: an override in a destination's own
-        # file, the nearest layer of that slot there (level 2 host, 3 user@host).
-        ref, value = args[0], tomledit.parse_value(args[1])
-        path = _file(doc, kind, names)
-        level = 2 if kind == "host" else 3
-
-        def put(host, user, r, layers):
-            if r != ref or host != names["host"] or user != names.get("user"):
-                return layers
-            return [x for x in layers if x["source"].get("path") != path] + [
-                {"level": level, "value": value, "wins": True, "source": {"kind": "file", "path": path}}]
-        return put
-    raise ValueError(op)
-
-
-def _copy(world):
-    return {"sets": {s: {"use": list(v["use"]), "off": list(v["off"])} for s, v in world["sets"].items()},
-            "parts": world["parts"], "nodes": world["nodes"],
-            "hosts": {h: {"use": list(v["use"]), "off": list(v["off"]), "take": v["take"],
-                          "users": {u: {"use": {k: list(x) for k, x in uv["use"].items()},
-                                        "off": {k: list(x) for k, x in uv["off"].items()}}
-                                    for u, uv in v["users"].items()}}
-                      for h, v in world["hosts"].items()}}
-
-
-def _destination(dest: str, set_name, before_trees) -> str:
-    """The destination an affected result belongs to (module docstring)."""
-    if dest.startswith("host:"):
-        return dest
-    u, _, h = dest[len("user:"):].partition("@")
-    if set_name is not None and set_name in before_trees[h]["host"]:
-        return f"host:{h}"
-    return dest
+def _raw(entry: dict) -> str:
+    return f"host:{entry['host']}" if entry["user"] is None else f"user:{entry['user']}@{entry['host']}"
 
 
 def _host_of(dest: str) -> str:
     return dest.split("@", 1)[1] if dest.startswith("user:") else dest[len("host:"):]
 
 
-def simulate(doc, ops) -> dict:
-    """{dest: (on nodes, {P.S: value})} after `ops` (one edit or a list, in order), for
-    every destination. The replica the warning is computed with, exported for tests.
-    Structural edits: `off`/`detach` on a set, `detach` on a user, `off` on a host or a
-    user@host; values: `unset`/`remove` on a set or a file, `set` on a host or user@host."""
-    world = _world(doc)
-    edits = []
-    for op in ([ops] if isinstance(ops, dict) else ops):
-        kind, names = _target(op["target"])
-        e = _apply(doc, world, op["op"], kind, names, list(op.get("args", [])))
-        if e is not None:
-            edits.append(e)
-    return _results(doc, world, edits)
+def _fold(raw: str, set_name: str | None, before: dict) -> str:
+    """The destination a changed result belongs to (module docstring)."""
+    if raw.startswith("host:") or set_name is None:
+        return raw
+    tree = before["hosts"].get(_host_of(raw), {}).get("tree", [])
+    return f"host:{_host_of(raw)}" if any(n.get("name") == set_name for n in tree) else raw
 
 
-def results(doc) -> dict:
-    """{dest: (on nodes, {P.S: value})} as the document stands."""
-    return _results(doc, _world(doc))
+def _only_errors(e: dict) -> bool:
+    return not (e["on"] or e["off"] or e["values"] or e["roles"]["gained"] or e["roles"]["lost"] or e["legacy_debt"])
 
 
-def wide_effect(doc, op: dict, here: str | None = None) -> dict | None:
-    """The `graph_wide_effect` warning for one edit, or None (module docstring)."""
-    name, target, args = op.get("op"), op.get("target", ""), list(op.get("args", []))
-    kind, names = _target(target)
-    if name not in WIDE_OPS.get(kind, ()):
-        return None
-    if kind == "set" and names["set"] not in doc["sets"]:
-        return None
-    if kind == "user" and not any(names["user"] in h["users"] for h in doc["hosts"].values()):
-        return None
-    if name in ("unset", "remove") and _scope_of(doc, args[0] if args else "") is None:
-        return None
-    if name in ("off", "detach", "remove") and len(args) < (2 if name == "remove" else 1):
-        return None
+def _destinations(changes: dict, set_name: str | None, before: dict) -> dict:
+    """{destination: the raw results (`host:H`, `user:U@H`) it stands for}. A host whose
+    only change is in its errors or warnings, on a machine where users' results change,
+    is not a destination of its own: a user's errors are reported on the host (diff.py),
+    so they go with those users."""
+    out: dict[str, list[str]] = {}
+    users = [r for r in sorted(changes) if r.startswith("user:")]
+    for r in users:
+        out.setdefault(_fold(r, set_name, before), []).append(r)
+    for r in sorted(changes):
+        if not r.startswith("host:"):
+            continue
+        mine = sorted({d for d in out if _host_of(d) == _host_of(r)})
+        if _only_errors(changes[r]) and mine and f"host:{_host_of(r)}" not in out:
+            for d in mine:
+                out[d].insert(0, r)
+        else:
+            out.setdefault(r, []).insert(0, r)
+    return out
 
-    world = _world(doc)
-    before = results(doc)
-    trees = {h: _trees(world, h) for h in doc["hosts"]}
-    after = simulate(doc, {"op": name, "target": target, "args": args})
-    changed = sorted(d for d in before if before[d] != after[d])
-    set_name = names.get("set")
-    by_dest: dict[str, list[str]] = {}
-    for d in changed:
-        by_dest.setdefault(_destination(d, set_name, trees), []).append(d)
+
+def _changes(before: dict, after: dict) -> dict:
+    """{raw destination: its diff entry} for every result that changes."""
+    return {_raw(e): e for e in diff_.diff(before, after)["changes"]}
+
+
+def _canon(x) -> str:
+    return json.dumps(x, sort_keys=True, ensure_ascii=False)
+
+
+def _effect(e: dict) -> tuple:
+    """What a change entry says happened, without where it was written (an alternative
+    writes another file than the wide edit, so `via`, `file`, `cut_by` and the winning
+    layers differ by design). Errors by code, warnings by count."""
+    return (tuple(n["node"] for n in e["on"]), tuple(n["node"] for n in e["off"]),
+            tuple((v["slot"], _canon(v["from"]), _canon(v["to"])) for v in e["values"]),
+            tuple(sorted(_canon(r) for r in e["roles"]["gained"])),
+            tuple(sorted(_canon(r) for r in e["roles"]["lost"])),
+            tuple(sorted(x.get("code") or "" for x in e["errors"]["new"])),
+            tuple(sorted(x.get("code") or "" for x in e["errors"]["fixed"])),
+            len(e["warnings"]["new"]), len(e["warnings"]["fixed"]), _canon(e["legacy_debt"]))
+
+
+def _top_level_moves(d: dict) -> bool:
+    return bool(d["roles"] or d["sets"]["changed"] or d["sets"]["added"] or d["sets"]["removed"]
+                or d["catalog"]["added"] or d["catalog"]["removed"]
+                or d["destinations"]["added"] or d["destinations"]["removed"])
+
+
+# --- planning an edit on the scratch state ------------------------------------------
+
+def _plan(before: dict, ops: list[dict], read) -> dict | None:
+    """{path: new text} for `ops` planned in order on the scratch state (`read(path)`),
+    with every check `spec batch` makes; None when `spec` would refuse one of them."""
+    from . import graph
+    texts: dict = {}
+    try:
+        for o in ops:
+            kind, names = graph.parse_target(o["target"])
+            path = graph.target_path(before, kind, names)
+            if path not in texts:
+                texts[path] = read(path) or ""
+            ref, value = graph.op_value(o["op"], dict(zip(graph.OP_ARGS[o["op"]], o["args"])))
+            e = graph.plan_edit(before, o["op"], o["target"], ref, value, repo=NOWHERE, texts=texts)
+            texts[path] = e["new"]
+    except AriadneError:
+        return None
+    return texts
+
+
+# --- proposing alternatives ---------------------------------------------------------
+
+def _slot_meta(doc, ref: str) -> dict:
+    p, _, s = ref.partition(".")
+    for c in doc["catalog"]:
+        if c["name"] == p:
+            return c["slots"].get(s, {})
+    return {}
+
+
+def _slot_after(after: dict, raw: str, ref: str) -> dict:
+    p, _, s = ref.partition(".")
+    h = after["hosts"][_host_of(raw)]
+    values = h["values"] if raw.startswith("host:") else h["user_values"][raw[5:].split("@")[0]]["values"]
+    return values.get(p, {}).get(s, {})
+
+
+def _propose(before, after, wide: dict, dest: str, raw: list[str], changes: dict):
+    """(ops, None) or (None, reason): the edits in `dest`'s own files to verify."""
+    name, args = wide["op"], wide["args"]
+    if name in ("off", "detach"):
+        node = args[0]
+        known = scope_heuristic.catalog_nodes(before)
+        if dest.startswith("user:") and node in known and not known[node]["home"]:
+            return None, "user_scope"  # spec would refuse it: graph_wrong_scope
+        cut = {"op": "off", "target": dest, "args": [node]}
+        if scope_heuristic.cut_matches(before, wide, cut, raw) is False:
+            return None, "not_equal"
+        return [cut], None
+    ref = args[0]
+    meta = _slot_meta(before, ref)
+    if meta.get("merge") == "union":
+        return None, "union"
+    ops = []
+    for r in raw:
+        if r.startswith("host:") != (meta.get("scope") == "host"):
+            continue  # a host-scope slot is the host's result, a user one a user's
+        for v in changes[r]["values"]:
+            if v["slot"] != ref:
+                continue
+            if not _slot_after(after, r, ref).get("defined", True):
+                return None, "unpredictable"
+            try:
+                ops.append({"op": "set", "target": r, "args": [ref, tomledit.format_value(v["to"])]})
+            except tomledit.TomlEditError:
+                return None, "unpredictable"
+    return ops, None
+
+
+def _for_here(items: list, here: str | None) -> list:
+    """Only the destinations for `here`: `user:U@H` keeps its own and the host's (when
+    the host brings the edit); `host:H` keeps every destination on that machine."""
+    if here is None:
+        return items
+    host = _host_of(here)
+    return [d for d in items if d == here
+            or (_host_of(d) == host and (here.startswith("host:") or d.startswith("host:")))]
+
+
+# --- verifying them -----------------------------------------------------------------
+
+def _rounds(props: list, before: dict) -> list[list]:
+    """Group the proposals so that no two in a round are on the same machine; one on a
+    machine that holds a role is alone in its round."""
+    rounds: list[list] = []
+    alone = []
+    for p in props:
+        host = _host_of(p["for"])
+        if before["hosts"].get(host, {}).get("roles"):
+            alone.append([p])
+            continue
+        for r in rounds:
+            if all(_host_of(q["for"]) != host for q in r):
+                r.append(p)
+                break
+        else:
+            rounds.append([p])
+    return rounds + alone
+
+
+def _verify(before: dict, wide_changes: dict, props: list, ev) -> tuple[list, list]:
+    """(verified, unverified) proposals, each {"for", "ops", "raw", "texts"}."""
+    ok = []
+    bad = [p for p in props if p["texts"] is None]
+    queue = _rounds([p for p in props if p["texts"] is not None], before)
+    while queue:
+        round_ = queue.pop(0)
+        texts = {k: v for p in round_ for k, v in p["texts"].items()}
+        doc = ev.evaluate(texts)
+        if doc is None:
+            if len(round_) > 1:
+                queue = [[p] for p in round_] + queue
+            else:
+                bad += round_
+            continue
+        d = diff_.diff(before, doc)
+        got = {_raw(e): e for e in d["changes"]}
+        hosts = {_host_of(p["for"]) for p in round_}
+        stray = _top_level_moves(d) or any(_host_of(r) not in hosts for r in got) \
+            or any(e["roles"]["gained"] or e["roles"]["lost"] for e in got.values())
+        if stray and len(round_) > 1:
+            queue = [[p] for p in round_] + queue  # cannot tell whose it is: one at a time
+            continue
+        for p in round_:
+            mine = {r: e for r, e in got.items() if _host_of(r) == _host_of(p["for"])}
+            same = not stray and set(mine) == set(p["raw"]) \
+                and all(_effect(mine[r]) == _effect(wide_changes[r]) for r in p["raw"])
+            (ok if same else bad).append(p)
+    return ok, bad
+
+
+# --- the warning --------------------------------------------------------------------
+
+def wide_effect(before: dict, op: dict, ev, *, here: str | None = None, after: dict | None = None) -> dict | None:
+    """The `graph_wide_effect` warning for one edit `{op, target, args}`, or None.
+
+    `before` is the graph of the scratch state; `ev` evaluates variants of it
+    (`ev.read(path)` → the text there or None; `ev.evaluate({path: text})` → the graph
+    with those files, or None when that fails); `after`, when given, is the graph with
+    the edit already applied (it saves that evaluation)."""
+    name, target, args = op["op"], op["target"], list(op.get("args", []))
+    if not narrowing(name, target):
+        return None
+    if after is None:
+        texts = _plan(before, [{"op": name, "target": target, "args": args}], ev.read)
+        if texts is None:
+            return None  # spec refuses it (or it changes nothing): its own error says why
+        after = ev.evaluate(texts)
+        if after is None:
+            return None  # the edit alone does not evaluate: its own check reports that
+    changes = _changes(before, after)
+    by_dest = _destinations(changes, target[4:] if target.startswith("set:") else None, before)
     affects = sorted(by_dest)
     if len(affects) < 2:
         return None
 
-    alternative, unmatched = [], []
-    for dest in affects:
-        ops, reason = _narrow(doc, name, args, dest, by_dest[dest], before, after)
+    wide = {"op": name, "target": target, "args": args}
+    props, unmatched = [], []
+    for dest in _for_here(affects, here):
+        ops, reason = _propose(before, after, wide, dest, by_dest[dest], changes)
         if reason:
             unmatched.append({"target": dest, "reason": reason})
+        elif not ops:
+            unmatched.append({"target": dest, "reason": "unverified"})
         else:
-            alternative.append({"for": dest, "ops": ops})
-    if here is not None:
-        hk, hn = _target(here)
-        mine = [a for a in alternative if a["for"] == here
-                or (_host_of(a["for"]) == hn.get("host") and (hk == "host" or a["for"].startswith("host:")))]
-        unmatched = [x for x in unmatched if x["target"] == here
-                     or (_host_of(x["target"]) == hn.get("host") and (hk == "host" or x["target"].startswith("host:")))]
-        alternative = mine
-    ops = [o for a in alternative for o in a["ops"]]
-    what = args[0] if args else ""
+            props.append({"for": dest, "ops": ops, "raw": by_dest[dest], "texts": _plan(before, ops, ev.read)})
+    verified, failed = _verify(before, changes, props, ev)
+    unmatched += [{"target": p["for"], "reason": "unverified"} for p in failed]
+    unmatched.sort(key=lambda x: x["target"])
+    alternative = [o for p in sorted(verified, key=lambda p: p["for"]) for o in p["ops"]]
     return {
         "code": CODE,
-        "op": {"op": name, "target": target, "args": args},
+        "op": wide,
         "affects": affects,
         "here": here,
-        "alternative": ops,
+        "alternative": alternative,
         "unmatched": unmatched,
         "message_key": MESSAGE_KEY,
-        "params": {"op": name, "target": target, "what": what, "n": len(affects),
+        "params": {"op": name, "target": target, "what": args[0] if args else "", "n": len(affects),
                    "affects": ", ".join(affects), "here": here or ""},
     }
 
 
-def _narrow(doc, name, args, dest, results_in, before, after):
-    """(ops, None) or (None, reason): the edits in `dest`'s own files that give its
-    results what the wide edit gives them and change nothing else."""
-    if name in ("off", "detach"):
-        node = args[0]
-        known = _catalog_nodes(doc)
-        if dest.startswith("user:") and node in known and not known[node]["home"]:
-            return None, "user_scope"  # spec would refuse it: graph_wrong_scope
-        cand = {"op": "off", "target": dest, "args": [node]}
-        got = simulate(doc, [cand])
-        for d in before:
-            want = after[d] if d in results_in else before[d]
-            if got[d] != want:
-                return None, "not_equal"
-        return [cand], None
-    # values: an override in the own file of each result that changes
-    ref = args[0]
-    if _merge_of(doc, ref) == "union":
-        return None, "union"
-    scope = _scope_of(doc, ref)
-    ops = []
-    for d in results_in:
-        if d.startswith("host:") and scope != "host":
-            continue  # only a user's results carry user slots
-        if d.startswith("user:") and scope == "host":
-            continue
-        old, new = before[d][1].get(ref), after[d][1].get(ref)
-        if old == new:
-            continue
-        if new is UNKNOWN:
-            return None, "unpredictable"
-        ops.append({"op": "set", "target": d, "args": [ref, tomledit.format_value(new)]})
-    return ops, None
-
-
 def message(warning: dict) -> str:
     """The warning's text in the current language."""
-    from ariadne.i18n import t
     text = t(MESSAGE_KEY, **warning["params"])
     if warning["alternative"]:
         text += " " + t("scope.alternative", ops="; ".join(
@@ -514,3 +342,88 @@ def message(warning: dict) -> str:
     for x in warning["unmatched"]:
         text += " " + t(f"scope.unmatched_{x['reason']}", target=x["target"])
     return text
+
+
+# --- the scratch checkout `spec` evaluates in ---------------------------------------
+
+class TreeEvaluator:
+    """Variants of a scratch checkout (`tree`, a Config): `evaluate(texts)` writes those
+    files there, evaluates the graph and puts them back. `count`: evaluations made."""
+
+    def __init__(self, tree, loader=None):
+        self.tree = tree
+        self.loader = loader
+        self.count = 0
+
+    def read(self, path: str) -> str | None:
+        from . import graph
+        data = graph._read(self.tree.repo / path)
+        return None if data is None else graph._text(data)
+
+    def evaluate(self, texts: dict) -> dict | None:
+        from . import graph
+        edits = [{"path": p, "new": v} for p, v in sorted(texts.items()) if v is not None]
+        self.count += 1
+        saved, _ = graph._write_files(self.tree.repo, edits)
+        try:
+            return (self.loader or graph.load)(self.tree)
+        except AriadneError:
+            return None
+        finally:
+            graph._restore(self.tree.repo, saved)
+
+
+def set_state(tree, texts: dict) -> None:
+    """Make the scratch checkout's files `texts` (path → text, None: absent), once, before
+    anything is evaluated there: the state the edits were planned on."""
+    from . import graph
+    repo = tree.repo
+    for path, text in texts.items():
+        full = repo / path
+        if text is None:
+            if full.exists():
+                full.unlink()
+                graph._git(repo, "rm", "-q", "--cached", "--ignore-unmatch", "--", path)
+        else:
+            new = not full.exists()
+            graph._write(full, text)
+            if new:
+                graph._git(repo, "add", "--intent-to-add", "--", path)
+
+
+def warnings(config, before: dict, entries: list[dict], *, tree=None, state: dict | None = None,
+             rev: str | None = None, after: dict | None = None, loader=None) -> list[dict]:
+    """The warnings for the `entries` (`{"index", "op", "target", "args", "here"}`) of one
+    `spec` or `spec batch`, each with its `message` (and, in a batch, `index`). `before`
+    is the graph the edits were planned on. The scratch checkout is `tree` when the
+    caller has one (`--base`), else a new one of `rev` (None: the working tree,
+    uncommitted edits included); `state` sets files there first (path → text, None:
+    absent). `after` is the graph with the edits applied, when the caller has it; it is
+    used only when there is one entry. Never raises: what cannot be computed gives no
+    warning."""
+    from . import graph
+    todo = [e for e in entries if narrowing(e["op"], e["target"])]
+    if not todo:
+        return []
+
+    def run(scratch):
+        if state:
+            set_state(scratch, state)
+        ev = TreeEvaluator(scratch, loader)
+        out = []
+        for e in todo:
+            w = wide_effect(before, e, ev, here=e.get("here"), after=after if len(entries) == 1 else None)
+            if w is not None:
+                w["message"] = message(w)
+                if e.get("index") is not None:
+                    w["index"] = e["index"]
+                out.append(w)
+        return out
+
+    try:
+        if tree is not None:
+            return run(tree)
+        with graph.base_checkout(config.repo, rev) as (scratch, _):
+            return run(scratch)
+    except AriadneError:
+        return []

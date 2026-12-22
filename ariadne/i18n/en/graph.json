@@ -130,5 +130,7 @@
   "graph.base_failed": "Could not make a checkout of {rev}:\n{error}",
   "graph.base_checked": "Checked on a clean checkout of {rev} ({commit}).",
   "graph.batch_bad_expect": "`expect` must be an object {\"PATH\": \"SHA256\" or null}.",
-  "graph.differs_from_base": "Not written: in this checkout these files are not as at {rev} (where the edit was checked), and writing would undo their changes: {paths}. Commit or drop those changes, or edit without --base."
+  "graph.differs_from_base": "Not written: in this checkout these files are not as at {rev} (where the edit was checked), and writing would undo their changes: {paths}. Commit or drop those changes, or edit without --base.",
+  "graph.opt_here": "the destination you are on (host:NAME or user:NAME@HOST): the scope warning offers only the edits for it",
+  "graph.bad_here": "Not a destination: {target}. --here (and a batch entry's \"here\") is host:NAME or user:NAME@HOST."
 }

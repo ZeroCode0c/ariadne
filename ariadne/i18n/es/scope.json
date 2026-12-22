@@ -10,5 +10,6 @@
   "scope.unmatched_union": "{target}: no hay edición más estrecha (una lista union no pierde un elemento desde un archivo más cercano).",
   "scope.unmatched_unpredictable": "{target}: no hay edición más estrecha (el slot quedaría sin valor o en conflicto).",
   "scope.unmatched_not_equal": "{target}: no hay edición más estrecha (un corte allí también apagaría lo que llega por otro camino).",
-  "scope.unmatched_user_scope": "{target}: no hay edición más estrecha (un usuario no puede cortar un nodo sin mitad de usuario)."
+  "scope.unmatched_user_scope": "{target}: no hay edición más estrecha (un usuario no puede cortar un nodo sin mitad de usuario).",
+  "scope.unmatched_unverified": "{target}: no hay edición más estrecha (no se encontró ninguna que el compilador confirme que cambia solo este destino, exactamente como la edición amplia)."
 }

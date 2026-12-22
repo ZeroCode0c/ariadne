@@ -600,3 +600,29 @@ comparing two graphs says what a change does to them, before it is applied.
   telling one side of the story.
 - Comparing two revisions without writing the graphs by hand evaluates each one in a
   temporary worktree, with a cache per commit and lock (CONTRACT §5).
+
+## 16. How far an edit reaches
+
+A line in a shared set is one edit for whoever writes it and a change on every machine
+that uses the set. The person on one machine usually means "here"; the file says
+"everywhere". `spec` says which destinations an edit changes before it is written, and
+offers the edit that would change only one of them.
+
+- **The compiler decides, not a copy of it.** What an edit changes is computed by
+  evaluating the graph with the edit, in a scratch checkout, and comparing the two
+  graphs (§15). A second implementation of reachability and of "the nearest decides" in
+  Python would drift from the compiler the first time either changed, and a warning
+  that is sometimes wrong is worse than none: people learn to ignore it.
+- **Guesses may only propose.** Offering an alternative means finding an edit, which
+  the graph alone does not give; a small model of reachability proposes cuts and skips
+  those it already knows reach too far. Nothing it says reaches the user unchecked:
+  each alternative is evaluated too and kept only if it changes its destination exactly
+  as the wide edit does there and nothing else. A model that drifts costs a missed
+  alternative, never a wrong one.
+- **Pay for what is asked.** Every evaluation is a `nix eval`. Only narrowing edits of
+  shared files are looked at; the check `--yes` makes anyway is reused as the edit's
+  evaluation; alternatives on different machines are checked together (a machine's own
+  file reaches only that machine); `--here` checks only the one the caller can use.
+- **It warns, it does not forbid.** Changing every machine is sometimes exactly what is
+  meant. The warning comes with the diff and `--yes` still writes; the front end (nixctl)
+  decides whether to ask.

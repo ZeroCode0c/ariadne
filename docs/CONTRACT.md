@@ -30,7 +30,8 @@ parallel never picks the same name or edits the same lines.
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
 | `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
-| `ariadne/scope.py` | the scope warning `graph_wide_effect` (SPEC §1.4): pure, reads a graph document and one edit | `wide_effect`, `message`, `simulate`, `results`, `owners` |
+| `ariadne/scope.py` | the scope warning `graph_wide_effect` (SPEC §1.4): evaluates the edit and each alternative in a scratch checkout and compares graphs with `diff.py` | `warnings wide_effect message narrowing check_here TreeEvaluator owners` |
+| `ariadne/scope_heuristic.py` | the reachability model that only proposes cuts for the scope warning | `world trees reach active simulate cut_matches catalog_nodes` |
 | `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing; catalogs | — |
 | `ariadne/diff.py` | `diff(before, after, host)` (pure), its text (`render`) and the `diff` subcommand | `diff is_empty render register` |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per area (`-legacy`, `-nix`, `-roles`; the compiler reads all of them) | — |
@@ -80,30 +81,31 @@ parallel never picks the same name or edits the same lines.
 - **The CLI** knows the new kinds through `source_text` (sources `nix`, `set` with
   `role`/`attr`, `role`), `nodes` (role parts are cuttable nodes) and `_conformance`
   (the legacy line).
-- **Scope × `spec`** (not wired yet: `ariadne/scope.py` is pure and stands alone). Where
-  `spec` has planned an edit and before it writes (after the checks of SPEC §1.4, on the
-  graph it evaluated first), call `scope.wide_effect(doc, {"op", "target", "args"},
-  here)`; a result goes, with `"message": scope.message(w)`, in the output's
-  `warnings` list (a new field of the `spec` JSON; in a batch one entry per edit, each
-  with its `index`, all computed on the graph from before the batch). Without `--json`,
-  print the message as a warning line. It never blocks: `--yes` still writes. `here`
-  comes from a new `--here TARGET` option (and an optional `"here"` key in a batch
-  entry); without it, pass None. `owners()` is where #9 (who owns a set) plugs in; it
-  returns `[]` until the graph has that field. The replica of reachability in
-  `scope.py` follows `walk.nix`, `diagnose` (resolve.nix) and `roleSets` (roles.nix):
-  a change there needs the same change there, and `tests/test_scope.py` checks it
-  against the fixtures and, with nix, against the compiler on edited fixture repos.
+- **Scope × `spec`.** `graph.run_edits(…, scope=hook)` calls the hook once per command
+  (`hook(before, after, tree, state)`, from `graph.scope_hook`) after planning (dry run)
+  or after a check that kept the edit (`--yes`), never for an edit that was undone, and
+  puts its list in `result["warnings"]`. `scope.warnings` makes the scratch checkout
+  (`graph.base_checkout(repo, None)`: HEAD plus `git diff HEAD`, or the `--base` tree
+  run_edits already has), puts back the files the edits were planned from (`state`,
+  after `--yes` wrote them), and for each narrowing edit calls `scope.wide_effect(before,
+  op, ev, here, after)` with a `TreeEvaluator` (`read`, `evaluate(texts)`: write, `load`,
+  put back). Everything it reports comes from `diff.diff` between evaluated graphs; the
+  only Python model is `scope_heuristic.py` (reachability, for proposing cuts: `world`,
+  `trees`, `simulate`, `cut_matches`), which follows `walk.nix`, `diagnose`
+  (resolve.nix) and `roleSets` (roles.nix). If it drifts the cost is a missed or an
+  unverified alternative, never a wrong one; `tests/test_scope.py` checks it against
+  the fixtures and, with nix, against the compiler. `owners()` is where #9 (who owns a
+  set) plugs in; it returns `[]` until the graph has that field.
 
 ## 4. Ops and what builds on them
 
-`ariadne/ops.py` imports from `graph.py` (`parse_target`, `OP_ARGS`, `USE_KEY`,
-`OFF_KEY`); `graph.py` imports `ops.canonical_list` only inside `_edit_cmd` and
-`_batch_cmd`, for the `ops` field of their results (the one place the two meet, kept
-to two lines, so `graph.py` can change around it). `ops.apply` repeats the file step of
-`graph.plan_edit` (what goes into `tomledit.edit`) without the graph's checks;
-`tests/test_ops.py::test_apply_is_what_spec_writes` keeps the two equal. If
-`plan_edit` changes how it edits a file, change `apply` with it (or make `plan_edit`
-call it).
+`ariadne/ops.py` owns the op vocabulary (`OP_ARGS`, `USE_KEY`, `OFF_KEY`,
+`parse_target`) and the file step of every edit (`apply`); `graph.py` imports them
+(and re-exports the names) and `plan_edit` keeps only the graph's checks (names,
+scopes, the Nix spec, `owned_in_use`, the noop messages) before calling `ops.apply`.
+So `spec`, `spec batch` and replaying commits edit a file with one implementation;
+`tests/test_ops.py::test_apply_is_what_spec_writes` still checks the two agree on
+random edits. `ops.py` imports nothing from `graph.py`.
 
 The API, for callers in this repository:
 

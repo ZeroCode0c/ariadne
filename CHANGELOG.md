@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The scope warning `graph_wide_effect` in every `spec` and `spec batch` result
+  (`warnings`, and a warning line in text): a narrowing edit (`off`, `detach`,
+  `unset`, `remove`) of a set or a `user.toml` that changes two or more destinations
+  lists them (`affects`) with narrow alternatives in each destination's own file.
+  Both come from the compiler: the edit and each alternative are evaluated in a
+  scratch checkout of the working tree (or of `--base REV`) and compared with
+  `ariadne diff`; alternatives that are not confirmed are `unmatched` with reason
+  `unverified`. `--here TARGET` (and `"here"` in a batch entry; `graph_bad_here`)
+  keeps only the alternatives for one destination. It never blocks a write.
 - Ops (SPEC §1.6): every `spec`/`spec batch --json` result has `ops`, the edits in a
   canonical, versioned form (`{"v":1,"op","target","args"}`); `Ariadne-Op:` commit
   trailers; `ariadne ops REV` / `REV1..REV2` lists each commit's ops and whether
@@ -50,6 +59,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `spec` edits files through `ops.apply`, the same code that replays ops from
+  commits; a target whose file would leave the spec directories is `graph_bad_target`.
 - Edits lock per repository, at `<git common dir>/ariadne.flock` (shared by every
   worktree; outside git, `$XDG_STATE_HOME/ariadne/locks/`), instead of one lock for
   the whole machine; files are read and planned under the lock.

@@ -519,3 +519,25 @@ def test_an_edit_interrupted_before_its_check_is_undone(repo, monkeypatch, how):
     code, _ = ariadne("spec", "batch", "--yes")
     assert code == {"ctrl-c": 130, "sigterm": 128 + signal.SIGTERM}[how]
     assert snapshot(repo) == before and not (repo / "sets/fresh").exists()
+
+
+@needs_git
+def test_a_checkout_of_the_working_tree_has_its_uncommitted_files(git_repo, tmp_tmpdir):
+    """base_checkout(repo, None): HEAD plus what Git sees changed (staged, unstaged,
+    intent-to-add), not what it does not know; the scope warning evaluates there."""
+    (git_repo / STUDIO).write_text((git_repo / STUDIO).read_text() + "# unstaged\n")
+    (git_repo / LAPTOP).write_text('users = ["alice"]\n# staged\n')
+    git(git_repo, "add", LAPTOP)
+    (git_repo / "sets/new.toml").write_text('description = "new"\n')
+    git(git_repo, "add", "--intent-to-add", "sets/new.toml")
+    (git_repo / "sets/stray.toml").write_text("# unknown to git\n")
+    (git_repo / "sets/old.toml").unlink()
+    before = work(git_repo)
+    with graph.base_checkout(git_repo, None) as (tree, info):
+        root = tree_of(tree)
+        assert info == {"rev": None, "commit": git(git_repo, "rev-parse", "HEAD").strip()}
+        for path in (STUDIO, LAPTOP, "sets/new.toml"):
+            assert (root / path).read_bytes() == (git_repo / path).read_bytes(), path
+        assert "sets/new.toml" in git(root, "ls-files")  # in its index: the flake there sees it
+        assert not (root / "sets/stray.toml").exists() and not (root / "sets/old.toml").exists()
+    assert work(git_repo) == before and worktrees(git_repo) == 1 and list(tmp_tmpdir.iterdir()) == []

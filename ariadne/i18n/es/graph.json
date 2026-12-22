@@ -130,5 +130,7 @@
   "graph.base_failed": "No se pudo crear una copia de {rev}:\n{error}",
   "graph.base_checked": "Comprobado en una copia limpia de {rev} ({commit}).",
   "graph.batch_bad_expect": "`expect` debe ser un objeto {\"RUTA\": \"SHA256\" o null}.",
-  "graph.differs_from_base": "No se escribe: en esta copia estos archivos no están como en {rev} (donde se comprobó el cambio), y escribirlos desharía sus cambios: {paths}. Confirma o descarta esos cambios, o edita sin --base."
+  "graph.differs_from_base": "No se escribe: en esta copia estos archivos no están como en {rev} (donde se comprobó el cambio), y escribirlos desharía sus cambios: {paths}. Confirma o descarta esos cambios, o edita sin --base.",
+  "graph.opt_here": "el destino en el que estás (host:NOMBRE o user:NOMBRE@HOST): el aviso de alcance ofrece solo las ediciones para él",
+  "graph.bad_here": "No es un destino: {target}. --here (y el \"here\" de una entrada de un lote) es host:NOMBRE o user:NOMBRE@HOST."
 }

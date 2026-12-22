@@ -215,7 +215,8 @@ A user-scope slot needs `--user` unless the machine hosts exactly one user.
 
 ### 1.4 Guarded edits (`spec`)
 
-`ariadne spec OP TARGET … [--yes] [--json]`. TARGET is `host:NAME`,
+`ariadne spec OP TARGET … [--yes] [--expect PATH=SHA256…] [--base REV] [--idempotent]
+[--here TARGET] [--json]`. TARGET is `host:NAME`,
 `user:NAME`, `user:NAME@HOST` or `set:NAME`; its file comes from `files`.
 
 | OP | Arguments | Change in the target file |
@@ -250,7 +251,9 @@ byte for byte (a new file is removed and unregistered) and the command exits 1.
 Errors that were already there do not block an edit; errors it fixes are
 counted. Result fields: `written`, `reverted`, `failure` (`{code,message}` or
 null), `new_errors` (`[{host,message}]`), `fixed_errors` (count),
-`new_warnings`. Exit 1 when `reverted` or `failure` is set.
+`new_warnings` (the compiler's warnings the edit adds), and `warnings` (Ariadne's own
+warnings about the edit, the scope warning below). Exit 1 when `reverted` or `failure`
+is set.
 
 Every `--json` edit document also says: `status`, `"changed"` or `"already"`;
 `old_sha256`, the SHA-256 (lowercase hex) of the file as it was read, null when it
@@ -326,7 +329,8 @@ checkout (what the caller read). The result's `new_errors`, `fixed_errors` and
 
 **Batches.** `ariadne spec batch [--yes] [--expect PATH=SHA256…] [--base REV]
 [--idempotent] [--json]` reads from stdin a JSON array of edits, `[{"op", "target",
-"args": [str…]}]` (other keys, such as a `label`, are ignored), or an object
+"args": [str…], "here"?}]` (`here`: the scope warning's `--here` for that edit, below;
+other keys, such as a `label`, are ignored), or an object
 `{"edits": [...], "expect": {"PATH": "SHA256" or null}}` (null or `"absent"`: must
 not exist), whose `expect` joins `--expect` (the same path with two hashes:
 `graph_batch_invalid`, index null; a bad `expect`: the same). `op` is one of the eight above and `args` are its arguments as strings,
@@ -354,7 +358,7 @@ byte, new files are unregistered and removed with the directories made for them,
 and the command exits 1; the single op's rules for foreign writers, `--expect`
 and `--base` apply to every file. Output:
 `{"schema":2,"op":"batch","count":N,"files":[{"file","created","diff","old_sha256","sha256"}],
-"statuses":[…],"base","written","reverted","failure","new_errors","fixed_errors","new_warnings"}`, one
+"statuses":[…],"base","written","reverted","failure","new_errors","fixed_errors","new_warnings","warnings","ops"}`, one
 entry and one unified diff per file in the order the batch first touches them,
 covering all of its changes; a file whose edits cancel out is not listed (and not
 written). `statuses` has one entry per edit, in order: `"changed"`, or `"already"`
@@ -362,26 +366,52 @@ written). `statuses` has one entry per edit, in order: `"changed"`, or `"already
 does not evaluate again (`written: false`, `reverted: false`).
 
 **Scope of an edit (`graph_wide_effect`).** A shared file changes every machine that
-reads it. Before writing, `spec` (and each edit of `spec batch`) computes which
-**destinations** the edit changes and warns when there are two or more. A destination
-is `host:H` (the machine's system and everything its host file gives its users) or
-`user:U@H` (what U brings themselves on H); a user whose result changes through a set
-the host's own tree reaches counts under `host:H`, as in `sets[S].used_by` with such a
-user folded into the host. It fires only for
+reads it. `spec` (and each edit of `spec batch`) says which **destinations** an edit
+changes and warns when there are two or more. A destination is `host:H` (the machine's
+system and everything its host file gives its users) or `user:U@H` (what U brings
+themselves on H). A user whose result changes through a set the host's own tree
+reaches counts under `host:H`; a host whose only change is in its errors or warnings
+counts with the users that change on it (a user's errors are reported on the host).
+It is computed only for the **narrowing** ops on the two shared kinds of file:
 
 | Target | Ops |
 |---|---|
 | `set:S` | `off`, `detach`, `unset`, `remove` |
-| `user:U` (read on every host that has U) | `detach`, `remove` |
+| `user:U` (read on every host that has U) | `off`, `detach`, `unset`, `remove` |
 
 `host:H` and `user:U@H` are one destination each and never warn; additive ops
-(`set`, `add`, `attach`, `on`) never warn. "Changes" is computed from the graph, never
-guessed: a destination's `on` nodes before and after the edit (the rules of §2.3 on its
-`use`, `off`, sets and role parts) and each of its slot values (from its `layers`: a
-`single` slot changes when the edited layer wins and the nearest remaining layers do not
-give the same value; a `union` slot when its items change). A destination that already
-cuts the node, or whose own file already decides the slot, is not affected. The
-warning, in the `spec` JSON's `warnings` (a batch: one per edit, with its `index`):
+(`set`, `add`, `attach`, `on`) never warn.
+
+**Computed by the compiler.** "Changes" is never guessed: Ariadne evaluates the graph
+with the edit applied and compares it with the graph the edit was planned on, with the
+diff of §1.7; `affects` is every destination with a change entry there (nodes on or
+off, values, roles, errors, warnings, legacy debt). The evaluation happens in a
+**scratch checkout**, never in the caller's files: a temporary git worktree (as for
+`--base`, removed the same way on every way out) of the working tree as it is (HEAD
+plus every change Git sees: staged, unstaged and intent-to-add files), or of REV with
+`--base REV`. Each edit of a batch is applied alone on the state the batch was planned
+on. When the scratch checkout cannot be made (not a git checkout, no commit yet) or
+the edit alone does not evaluate, there is no warning (the edit's own check reports a
+broken build).
+
+**Alternatives** are edits in `spec`'s own op format (ready for `spec batch`) in an
+affected destination's **own** file: `off NODE` there for `off`/`detach`, and for
+`unset`/`remove`, `set P.S VALUE` there with VALUE the TOML literal of the value the
+evaluated graph gives the slot (for a user-scope slot under `host:H`, one `set` per
+user on H whose value changes). A small Python model of reachability may only
+**propose** cuts (and leave out one it knows would switch off more); every alternative
+listed has been **verified**: the graph evaluated with it changes that destination
+exactly as the edit does there (the same nodes on and off, values from and to, roles,
+error codes, warning counts and debt; not the same files, by design) and changes no
+other destination. With `--here TARGET` (`host:H` or `user:U@H`, the destination the
+caller is on; in a batch, an entry's optional `"here"`) only the alternatives for
+`here` are proposed and verified ("do it only here"): for `user:U@H` that includes the
+host's edit when the host brings the set, for `host:H` every edit on that machine.
+Without it, the alternatives for every destination. A `here` that is not a
+destination: `graph_bad_here` (in a batch, `graph_batch_invalid` with its index).
+
+The warning, in the result's `warnings` (always present in a `spec` or `spec batch`
+result, `[]` when there is none; a batch: one per edit, with its `index`):
 
 ```json
 {"code": "graph_wide_effect", "op": {"op", "target", "args"}, "here": "host:H" | null,
@@ -389,30 +419,36 @@ warning, in the `spec` JSON's `warnings` (a batch: one per edit, with its `index
  "alternative": [{"op": "off", "target": "user:alice@laptop", "args": ["tui"]}],
  "unmatched": [{"target": "host:desktop", "reason": "union"}],
  "message_key": "scope.graph_wide_effect", "params": {"op", "target", "what", "n", "affects", "here"},
- "message": "…"}
+ "message": "…", "index": 0}
 ```
 
 - `affects`: every destination whose result changes, sorted.
-- `alternative`: edits in `spec`'s own op format (ready for `spec batch`) that give an
-  affected destination the same result in its **own** file and change no other one:
-  `off NODE` there for `off`/`detach`, `set P.S VALUE` there (VALUE the TOML literal of
-  the value the slot would get) for `unset`/`remove`; for a user-scope slot under
-  `host:H`, one `set` per user on H whose value changes. Only an edit checked to give
-  exactly that result is offered. With `--here TARGET` (`host:H` or `user:U@H`, the
-  destination the caller is on) only the edits for `here` are listed ("do it only
-  here"); for `user:U@H` that includes the host's edit when the host brings the set,
-  for `host:H` every edit on that machine. Without it, the edits for every destination.
-- `unmatched`: affected destinations with no such edit, and why (`reason`, English):
-  `union` (a `union` list cannot lose an item from a nearer file: every layer adds),
-  `unpredictable` (the slot would be left without a value, or in a conflict),
-  `user_scope` (the cut would be a user's cut of a node without a home half),
-  `not_equal` (cutting the node there would also switch off what arrives by another path).
+- `alternative`: the verified edits, sorted by destination.
+- `unmatched`: affected destinations (only `here`'s with `--here`) with no such edit,
+  and why (`reason`, English): `union` (a `union` list cannot lose an item from a nearer
+  file: every layer adds), `unpredictable` (the slot would be left without a value, or
+  in a conflict), `user_scope` (the cut would be a user's cut of a node without a home
+  half, which `spec` refuses), `not_equal` (the model knows the cut would also switch
+  off what arrives by another path), `unverified` (no edit the compiler confirms: the
+  proposed one changes something else, or does not evaluate, or there was nothing to
+  propose).
 - `message_key`/`params` name the text in the CLI's catalogs (`scope.json`); `message`
   is it in the current language. Without `--json` it is printed as a warning line.
 
+**Cost** (evaluations of the graph, each one `nix eval`, beyond the edit's own): one
+for the edit (none for a single `spec --yes` that was written: its check is that
+graph), then one per **round** of alternatives. Alternatives on different machines are
+verified in one round (an edit in a host's or a user@host's own file reaches only that
+machine); a machine with several alternatives (its host and a user on it) needs one
+round each, and one that holds a role (whose values other machines read) is verified
+alone. A round whose result cannot be attributed (it changes a machine outside the
+round, role holders or the sets) is evaluated again one alternative at a time. With
+`--here` there is at most one machine, so usually one round. Edits that are not
+narrowing ops on `set:S` or `user:U` cost nothing.
+
 It is a warning: without `--yes` it comes with the diff, and `--yes` still writes (the
-caller decides; nixctl asks first). Who owns a set (to ask them) is not in the graph yet;
-when it is, the warning gains `owners`.
+caller decides; nixctl asks first); an edit that is undone has no warning. Who owns a
+set (to ask them) is not in the graph yet; when it is, the warning gains `owners`.
 
 ### 1.5 Editing TOML (`ariadne/tomledit.py`)
 

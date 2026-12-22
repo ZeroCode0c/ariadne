@@ -1,0 +1,101 @@
+# Ariadne — internal contract for the work in progress
+
+What [SPEC.md](SPEC.md) fixes for users stays there. This file is for whoever changes
+Ariadne next, in parallel: where each thing lives, who owns which file, and the names
+each task will add, so that two tasks never pick the same name or edit the same lines.
+Everything under "Proposed" is a **proposal**: the task that owns it may change it, but
+then it updates this file first and tells the others.
+
+## 1. File map
+
+| Path | What it holds | Exports (names in `self`) |
+|---|---|---|
+| `nix/compiler/default.nix` | the arguments, how parts are joined, the public interface | — |
+| `nix/compiler/common.nix` | vocabulary (`files`, `scopes`, `kinds`, `ownedKinds`, `merges`, `reserved`, `fileKinds`), messages (`M`), errors (`err`, `warn`, `format`), small helpers | `files scopes kinds ownedKinds merges reserved catalogs readCatalog english local show M fileKinds fileOf setFile fileKindOf err warn format names arrow relative isNameList isUnion nameList` |
+| `nix/compiler/catalog.nix` | loading and normalizing primitives, the name analysis of their code (`leaks`), `validateCatalog` | `checkWord normalizeSlot halvesOf levelOf normalizePrimitive nixFiles loadPrimitive catalog mentions codeOf hardHome leakCheck leaks validateCatalog` |
+| `nix/compiler/conformance.nix` | conformance and debt | `pendingKinds debtOf conformanceReport` |
+| `nix/compiler/spec.nix` | checking one spec file, the set files, the node table | `checkFile checkSets nodesOf` |
+| `nix/compiler/walk.nix` | reachability under cuts; set containment | `walk containsOf` |
+| `nix/compiler/resolve.nix` | layers and "the nearest decides" (`resolveSlot`), every check of one host (`diagnose`), `resolve` | `sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose resolve` |
+| `nix/compiler/load.nix` | reading TOML spec files from `root` | `setsDir setData load` |
+| `nix/compiler/modules.nix` | mounting halves (`wrap`), read-only options, `nixosModule`, `homeModule` | `allowed wrap option optionsOf halvesIn onList hostName nixosModule homeModule` |
+| `nix/compiler/graph.nix` | the graph document | `toContract graph` |
+| `nix/compiler/tests/` | the Nix suite (`tools/test-compiler.sh`, `checks.compiler`) | — |
+| `ariadne/graph.py` | the CLI's views, checks, explanations and edits | — |
+| `ariadne/tomledit.py` | comment-keeping TOML edits | — |
+| `ariadne/core.py`, `cli.py`, `i18n.py` | errors, process, paths, flake root; argument parsing; catalogs | — |
+| `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per new area (the compiler reads all of them) | — |
+| `ariadne/i18n/<lang>/graph.json`, `core.json` | CLI messages | — |
+
+Rules for parts: each is `{ lib, self, <arguments it uses>, ... }: let inherit (self) …; in { … }`.
+A name is defined by **one** part (the compiler throws otherwise). A new area is a new
+file added to `files` in `default.nix`; prefer a new file to growing someone else's.
+
+## 2. Ownership in wave 1
+
+| Task | Owns (may change freely) | May touch elsewhere (only this) |
+|---|---|---|
+| **T2** Nix as a spec source, merged with TOML | new `nix/compiler/nixspec.nix`, `load.nix`, `compiler-nix.json` | `default.nix`: the new argument and the `files` entry; `resolve.nix`: `sourceFile`/`fromFile` and the layer list in `diagnose` (`layersIn` lines); `graph.py`: `source_text` for the new source kind |
+| **T3** primitive kind `legacy` | new `nix/compiler/legacy.nix`, `conformance.nix`, `compiler-legacy.json` | `common.nix`: add `legacy` to `kinds`; `catalog.nix`: `normalizePrimitive`, `validateCatalog`; `modules.nix`: `wrap` (the exemption only); `graph.nix`: the catalog entry and `conformance` summary |
+| **T4** roles between machines inside sets | new `nix/compiler/roles.nix`, `compiler-roles.json` | `common.nix`: `fileKinds` frames and `reserved`; `spec.nix`: `checkFile` frame keys; `resolve.nix`: a call into `roles.nix` from `diagnose` (no rewrite of `resolveSlot`); `modules.nix`: the extra read-only options; `graph.nix`: the new fields |
+| **T6** DESIGN in English | new `docs/DESIGN.md` | reads this file; no code |
+
+Shared lists (`kinds`, `reserved`, `fileKinds`, the `files` list, the error-code list
+in SPEC §1.2) get one line per task, in the order T3, T2, T4, so merges stay trivial.
+Every task: Nix tests under `nix/compiler/tests` (in both languages), the CLI tests if
+the CLI changes, `tools/make-graph-fixture.sh` if the graph changes, and SPEC.md for
+what it fixes. The graph stays `schema: 1` and only **gains** fields; T5 (wave 2) makes
+schema 2 with a JSON Schema.
+
+## 3. Proposed names
+
+None of these exist yet.
+
+### T2: Nix as a spec source
+
+- Compiler argument `spec ? null`: an attrset (or a path to a `.nix` file that returns
+  one) with the same tree as the TOML files:
+  `{ hosts.<H> = { users; use; off; <primitive>.<slot> = …; }; users.<U> = { use; off; …; on.<H> = { … }; }; sets.<S> = { description; use; off; …; }; }`.
+  The keys are the file frame keys, unchanged.
+- Merging: a Nix entry and its TOML file are the **same level**. Lists of names (`use`,
+  `off`, `users`) and `union` slots join; a `single` slot both give, with different
+  values, is error code **`source_conflict`** (message keys `compiler.nix.*`).
+- Layer source: `{"kind": "nix", "path": "<file>", "attr": "hosts.<H>.<p>.<s>"}`
+  beside `default | file | set`.
+- Graph: top level `"sources": ["toml", "nix"]` (the ones in use); per host,
+  `"spec_files": {"toml": "<path>" | null, "nix": "<attr>" | null}`.
+- CLI: `spec` keeps writing TOML only; editing a value that comes from Nix is refused
+  with **`graph_from_nix`** (pointing at the attribute).
+
+### T3: `legacy`
+
+- `kind = "legacy"` in a primitive's `default.nix`; no `slots`, no `owns` (error code
+  **`legacy_shape`**). Its halves are existing modules (`hosts/<H>/config.nix`…), mounted
+  without the visibility rules but listed.
+- Declaration key **`legacyOf = [ "<host>" ]`**: the hosts it may be used on (a legacy
+  node is per machine on purpose).
+- Graph: catalog entry `kind: "legacy"` and `"legacy": {"files": [...], "debt": N}`;
+  `conformance` gains `"legacy": N` (nodes) and `"legacy_debt": N`.
+- Message keys `compiler.legacy.*`.
+
+### T4: roles between machines inside sets
+
+- Set frame key **`roles`**: `[roles.<role>] use = [ … ]` and values like any set
+  table, for the hosts that take that role. Added to `reserved`.
+- Host frame key **`take`**: `take = { <set> = "<role>"; }` (a host that uses the set
+  without `take` gets only the set's common part).
+- Slot declaration key **`fromRole = { role = "<role>"; slot = "<primitive>.<slot>"; host ? false; }`**:
+  the value is read from the host that takes that role in the same set (with
+  `host = true`, that host's name). Layer source `{"kind": "role", "set", "role", "host"}`.
+- Error codes **`role_missing`** (a role someone reads and no host takes) and
+  **`role_ambiguous`** (two hosts take a role declared single). Role declaration key
+  `many = true` allows several.
+- Options: `<namespace>.roles.<set>.<role> = [ "<host>" … ]` (read only, NixOS).
+- Graph: top level `"roles": {"<set>": {"<role>": ["<host>"]}}`; per host
+  `"roles": [{"set", "role"}]`. Message keys `compiler.role.*`.
+
+### T6: DESIGN.md
+
+- `docs/DESIGN.md`, English, neutral examples (`desktop`, `laptop`, `alice`); same
+  section numbers as `DESIGN.es.md` so references survive; T2–T4 each add their
+  section (§11 sources, §12 legacy, §13 roles: proposed numbers).

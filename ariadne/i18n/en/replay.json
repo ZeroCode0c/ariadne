@@ -1,0 +1,16 @@
+{
+  "_meta": {"name": "English"},
+  "replay.cmd": "replay local ops (stdin: {\"local\": [ops], \"upstream\": [ops]}) over REV's files: each one applied, already, clash (pending) or precondition; checked with one evaluation",
+  "replay.opt_onto": "the revision to replay onto (evaluated in a temporary git worktree); with --yes, files are written only if they are as at REV",
+  "replay.not_json": "Stdin is not JSON: {error}",
+  "replay.not_a_document": "Stdin must be an object {\"local\": [ops], \"upstream\": [ops]}.",
+  "replay.bad_op": "{list}[{index}]: {message}",
+  "replay.onto": "Replayed onto a clean checkout of {rev} ({commit}).",
+  "replay.clash_upstream": "(clashes with upstream: {op})",
+  "replay.clash_local": "(waits for the local op: {op})",
+  "replay.checked": "The configuration compiles with the applied ops.",
+  "replay.pending": {
+    "one": "{n} op is pending: it clashes with what arrived, so it was not applied.",
+    "other": "{n} ops are pending: they clash with what arrived, so they were not applied."
+  }
+}

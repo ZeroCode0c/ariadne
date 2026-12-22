@@ -30,14 +30,16 @@ parallel never picks the same name or edits the same lines.
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
 | `ariadne/ops.py` | ops (SPEC §1.6): canonical form, trailers, pure `apply`/`apply_all`, `commutes`, `ariadne ops` (read-only Git) | — |
+| `ariadne/replay.py` | `spec replay --onto REV` (SPEC §1.9): the pure classification of local ops over REV and the run in a `--base` worktree; registered by `graph.register` under `spec` | `parse_input text_step graph_step classify pending applied run document register` |
 | `ariadne/scope.py` | the scope warning `graph_wide_effect` (SPEC §1.4): evaluates the edit and each alternative in a scratch checkout and compares graphs with `diff.py` | `warnings wide_effect message narrowing check_here TreeEvaluator owners` |
 | `ariadne/scope_heuristic.py` | the reachability model that only proposes cuts for the scope warning | `world trees reach active simulate cut_matches catalog_nodes` |
 | `ariadne/core.py`, `cli.py`, `i18n.py` | errors, `SCHEMA`, process, paths, flake root, the per-repository lock (`git_dirs`, `lock_path`, `repo_lock`) and signals (`signals_raise`, `Interrupted`); argument parsing and `commands` (`commands_doc`, SPEC §1.8); catalogs | — |
 | `ariadne/diff.py` | `diff(before, after, host)` (pure), its text (`render`), the per-revision cache and the `diff` subcommand | `diff is_empty render register graph_of_rev rev_cache_path` |
 | `ariadne/i18n/<lang>/compiler*.json` | compiler messages: `compiler.json` and one `compiler-<area>.json` per area (`-legacy`, `-nix`, `-roles`; the compiler reads all of them) | — |
-| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json`, `scope.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`; `scope.json`: the scope warning; `i18n.catalog` globs every `*.json`: no registry) | — |
+| `ariadne/i18n/<lang>/graph.json`, `core.json`, `ops.json`, `diff.json`, `scope.json`, `replay.json` | CLI messages (`ops.json`: `ariadne ops`; `diff.json`: `ariadne diff`; `scope.json`: the scope warning; `replay.json`: `spec replay`; `i18n.catalog` globs every `*.json`: no registry) | — |
 | `tests/` | pytest: the CLI against `tests/fixtures/graph.json`, the schema (`test_graph_schema.py` with `minischema.py`), i18n, the diff (`test_diff.py`) | — |
 | `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
+| `tests/test_replay.py` | `spec replay`: properties of `classify` on texts, preconditions from the fixture graph, the CLI on a throwaway repository (fake loader, fake `nix` for the reference lock) | — |
 
 ## 2. Rules for changes
 
@@ -119,15 +121,21 @@ The API, for callers in this repository:
 | `commutes(a, b)` | `independent` / `same` / `clash` |
 | `commit_entry(repo, prefix, sha)`, `log(repo, rev)` | the Git side of `ariadne ops` |
 
-**Next: `ariadne replay --onto REV` (not built).** It takes the local ops (from
-`log(repo, "REV..HEAD")`, refusing commits with `manual: true` or a merge), reads
-REV's spec files (the blob reader `_blobs`), and for each op in order: `already` if
-`apply` says so on the current texts; `clash` if it clashes (`commutes`) with an op in
-`log(repo, "BASE..REV")` (BASE the merge base) and is not `already`; `precondition` if
-`apply` raises (or, when it writes, `spec batch` refuses it with the graph's checks);
-else `applied`. It writes through `spec batch` (one evaluation, undo on new errors),
-so the only new code is the classification; it never commits, and its result lists
-each op with its class and the `ops` to put in the commit nixctl makes.
+**`spec replay --onto REV` (built, `ariadne/replay.py`, SPEC §1.9).** The caller
+(nixctl) brings both lists: the local ops (`log(repo, "BASE..HEAD")`, after refusing
+manual commits and merges) and the upstream ones (`log(repo, "BASE..REV")`). Ariadne
+does not read them from Git itself, so the caller decides what counts as local.
+`replay.classify(local, upstream, step)` is the only new logic and is pure: `step(texts,
+op)` returns the edit `graph.plan_edit` would plan (`text_step`: `ops.apply` on plain
+texts, for the property tests; `graph_step`: `plan_edit(…, idempotent=True)` on REV's
+graph, for the CLI). Statuses, in order: `already` (the step says so), `clash` (an
+upstream op clashes by `commutes`, or an earlier held-back local op is not
+`independent`), `precondition` (the step raised), `applied`. `replay.run` reuses the
+`--base` machinery of `graph.py` as it is: `base_checkout`, `_apply_files(…, cache=False)`
+for the one evaluation at the end, `_write_main` for `--yes`, `check_expect`,
+`repo_lock`, `signals_raise`. A change to those functions changes `replay` too; its
+tests (`tests/test_replay.py`) cover the shared rules (worktree removed on every way
+out, `graph_concurrent_edit`, new errors, the reference lock reaching `nix eval`).
 
 ## 5. `ariadne diff REV1 [REV2]`
 

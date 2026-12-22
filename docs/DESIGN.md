@@ -574,6 +574,13 @@ trailers.
   new lines (§1.5 of SPEC), so two independent insertions in one file land in the
   order they ran. That is promised as equal data, not equal text, because the order
   in which two people added things to a list carries no meaning to keep.
+- **Rebase the ops, not the text.** When a machine's edits meet what arrived,
+  `spec replay --onto REV` applies its ops one by one to REV's files instead of
+  merging lines. An op whose effect is already there is done; one that clashes with
+  an op that arrived is held back for a person (and so is a later one that depends on
+  it), and the rest go through: one question does not stop the others. Whether the
+  result still builds is asked once, at the end, of the compiler, on a clean
+  checkout of REV, and the main checkout is written only where it is still REV's.
 
 ## 15. What a change does
 

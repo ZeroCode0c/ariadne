@@ -7,8 +7,8 @@ with the target and the arguments in one canonical spelling. Everything here is 
 uses (tomledit), so a commit made by `ariadne spec` can be checked by replaying its ops
 on its parent's files. The git side (`ariadne ops REV`) only reads.
 
-Built on top later (CONTRACT.md §4): `replay --onto REV`, which applies local ops over
-REV's files with `apply` and classifies each one with its status and `commutes`.
+Built on top (CONTRACT.md §4, ariadne/replay.py): `spec replay --onto REV`, which
+applies local ops over REV's files and classifies each one with its status and `commutes`.
 """
 
 from __future__ import annotations

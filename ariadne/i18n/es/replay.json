@@ -1,0 +1,16 @@
+{
+  "_meta": {"name": "Español"},
+  "replay.cmd": "reaplica ops locales (stdin: {\"local\": [ops], \"upstream\": [ops]}) sobre los archivos de REV: cada una queda applied, already, clash (pendiente) o precondition; se comprueba con una sola evaluación",
+  "replay.opt_onto": "la revisión sobre la que reaplicar (evaluada en un worktree temporal de git); con --yes, solo se escriben archivos que estén como en REV",
+  "replay.not_json": "La entrada estándar no es JSON: {error}",
+  "replay.not_a_document": "La entrada estándar debe ser un objeto {\"local\": [ops], \"upstream\": [ops]}.",
+  "replay.bad_op": "{list}[{index}]: {message}",
+  "replay.onto": "Reaplicado sobre una copia limpia de {rev} ({commit}).",
+  "replay.clash_upstream": "(choca con lo de arriba: {op})",
+  "replay.clash_local": "(espera a la op local: {op})",
+  "replay.checked": "La configuración compila con las ops aplicadas.",
+  "replay.pending": {
+    "one": "{n} op queda pendiente: choca con lo que ha llegado, así que no se ha aplicado.",
+    "other": "{n} ops quedan pendientes: chocan con lo que ha llegado, así que no se han aplicado."
+  }
+}

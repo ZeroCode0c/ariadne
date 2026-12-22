@@ -588,6 +588,14 @@ define y versiona (SPEC §1.6), y un commit lleva sus operaciones como trailers.
   independientes en un archivo quedan en el orden en que se hicieron. Se promete
   igualdad de datos, no de texto, porque el orden en que dos personas añadieron
   cosas a una lista no tiene significado que conservar.
+- **Rebasar las operaciones, no el texto.** Cuando las ediciones de una máquina se
+  encuentran con lo que ha llegado, `spec replay --onto REV` aplica sus operaciones
+  una a una a los archivos de REV en lugar de fusionar líneas. Una operación cuyo
+  efecto ya está, está hecha; una que choca con una que ha llegado se aparta para que
+  decida una persona (y también una posterior que dependa de ella), y el resto pasa:
+  una pregunta no detiene a las demás. Si el resultado sigue compilando se pregunta
+  una vez, al final, al compilador, en una copia limpia de REV, y la copia principal
+  solo se escribe donde sigue siendo la de REV.
 
 ## 15. Qué hace un cambio
 

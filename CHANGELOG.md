@@ -8,6 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `ariadne spec replay --onto REV [--yes] [--expect PATH=SHA256…] [--json]` (SPEC §1.9):
+  local ops (stdin `{"local": [...], "upstream": [...]}`) applied idempotently, in order,
+  to REV's files in a temporary worktree; each is `applied`, `already`, `clash`
+  (returned in `pending`, with the op it clashes with) or `precondition` (with the
+  error `spec` gives); one evaluation at the end; `--yes` writes only files that are
+  as at REV (`graph_concurrent_edit` otherwise); `replay_invalid`.
 - `--reference-lock-file PATH` / `$ARIADNE_REFERENCE_LOCK_FILE`: every evaluation reads that
   lock instead of the flake's own (for front ends that keep a machine's lock outside
   the repo); `diff`'s per-revision cache is keyed by it.

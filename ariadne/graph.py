@@ -1309,3 +1309,6 @@ def register(sub) -> None:
     b = ops.add_parser("batch", help=t("graph.op_batch"))
     _guard_options(b)
     b.set_defaults(func=_batch_cmd)
+
+    from . import replay  # `spec replay --onto REV` (SPEC §1.9); it imports this module
+    replay.register(ops)

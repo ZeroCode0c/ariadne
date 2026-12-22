@@ -596,6 +596,8 @@ for `attach`, `detach`; `(file, "off")` for `off`, `on`.
   combined result is what a person wants is the graph's question (`explain`), not
   this one.
 
+Replaying local ops onto another revision with these rules is `spec replay` (§1.9).
+
 **`ariadne ops commutes [--json]`** reads a JSON array of two ops on stdin (`v` may
 be left out; batch entries are ops) and prints the result, or with `--json`
 `{"schema":2,"op":"commutes","version":1,"result","ops":[a,b],"keys":[[file,key],[file,key]]}`.
@@ -730,6 +732,99 @@ are this SPEC's). It refuses a `schema` it does not know, as readers of the grap
 (§1.2). A command not in the list is not Ariadne's: the front end handles it or says it
 does not exist. Watchers find the graph at `cache.graph` rather than building the path
 themselves.
+
+### 1.9 Replaying ops onto a revision (`spec replay`)
+
+`ariadne spec replay --onto REV [--yes] [--expect PATH=SHA256…] [--json]` moves a
+machine's own spec edits onto a revision that has others (nixctl's rebase), as ops
+(§1.6) rather than as text. Stdin:
+
+```json
+{"local": [op…], "upstream": [op…]}
+```
+
+`local`: the ops to replay, in order (the caller takes them from `ariadne ops
+BASE..HEAD`); `upstream`: the ops REV has that the local ones did not see (`ariadne ops
+BASE..REV`), used only to detect clashes; it may be left out. Ops in the format of §1.6
+(`v` may be left out). Not that document: `replay_invalid` (`error.list` and
+`error.index` name the op, null for the document); an op of another version:
+`ops_version`. Exit 2 either way, nothing done.
+
+REV's files are checked out in a temporary git worktree exactly as for `--base` (§1.4:
+detached, hooks off, removed on every way out; `graph_bad_base`,
+`graph_base_needs_git`, `graph_base_failed`) and REV's graph is evaluated there. Each
+local op is then planned in order, on the files as the ops applied before it left them,
+the way `spec batch --idempotent` plans an edit (the same checks and the same file
+step), and gets one **status**, the first that holds:
+
+| Status | When | Applied |
+|---|---|---|
+| `already` | the files already have its effect (the `--idempotent` rule of §1.4) | no: nothing to do |
+| `clash` | it clashes (`ops.commutes`, §1.6) with an op of `upstream`, or is not `independent` of an earlier local op that was not applied (`clash` or `precondition`) | no: it is **pending** |
+| `precondition` | `spec` refuses it at REV: the target, the slot or the node is gone, the scope, the Nix spec, or the file cannot take it (`error`: the code and message `spec` gives, such as `graph_unknown_host`, `graph_unknown_slot`, `graph_unknown_node`, `graph_cannot_edit`) | no |
+| `applied` | otherwise | yes |
+
+An op that is not applied blocks no other, except the later local ops that depend on it
+(moving them before it would change their order). Local ops that commute with every
+upstream op give, replayed over REV, files with the **same data** as applying them
+before upstream (the text may differ only where a new line lands, §1.6), and replaying
+the result again changes no data.
+
+**One evaluation at the end.** The files the applied ops change are written in the
+temporary checkout and the graph is evaluated once; if that fails or any machine has an
+error REV's graph did not have, they are undone there (`reverted: true`), nothing is
+written anywhere and the command exits 1. This happens with and without `--yes`, so a
+dry run says whether the result builds. When no op changes a file, there is no second
+evaluation (`checked: false`).
+
+**Without `--yes`** nothing is written outside the temporary checkout. **With `--yes`**,
+under the repository's lock (§1.4) for the whole command, and if the check passed, every
+touched file is written into the main checkout only if it is byte for byte as at REV;
+otherwise nothing is written and `failure` is `graph_concurrent_edit` with those
+`paths` (exit 1), as with `--base`. New files are registered with `git add
+--intent-to-add`, and the cache is then the main checkout's graph. `--expect` is about
+the main checkout, checked before anything and again before writing. Every evaluation
+reads the reference lock (§1). Ariadne never commits: the caller commits the files
+with one `Ariadne-Op` trailer per op of `ops`.
+
+Output (`--json`):
+
+```json
+{"schema": 2, "op": "replay", "onto": {"rev": "origin/main", "commit": "<sha>"}, "count": 3,
+ "results": [
+   {"index": 0, "op": {"v":1,"op":"add","target":"set:studio","args":["engine.extra","inkscape"]},
+    "status": "applied", "clash": null, "error": null},
+   {"index": 1, "op": {"v":1,"op":"unset","target":"host:laptop","args":["engine.access"]},
+    "status": "clash", "error": null,
+    "clash": {"with": "upstream", "index": 0,
+              "op": {"v":1,"op":"set","target":"host:laptop","args":["engine.access","true"]}}},
+   {"index": 2, "op": {"v":1,"op":"attach","target":"host:gone","args":["base"]},
+    "status": "precondition", "clash": null,
+    "error": {"code": "graph_unknown_host", "message": "…"}}],
+ "statuses": ["applied", "clash", "precondition"],
+ "pending": [{"v":1,"op":"unset","target":"host:laptop","args":["engine.access"]}],
+ "files": [{"file": "sets/studio.toml", "created": false, "diff": "…", "old_sha256": "…", "sha256": "…"}],
+ "checked": true, "written": false, "reverted": false, "failure": null,
+ "new_errors": [], "fixed_errors": 0, "new_warnings": [],
+ "ops": [{"v":1,"op":"add","target":"set:studio","args":["engine.extra","inkscape"]}]}
+```
+
+- `results`: one per local op, in order. `clash.with` is `upstream` or `local`, and
+  `clash.index` the op's place in that list.
+- `pending`: the `clash` ops, in order, for the caller to ask about (a person decides,
+  then edits with `spec`). `ops`: the `applied` ops, canonical, in order: what the
+  commit records.
+- `files`: as in `spec batch` (§1.4), relative to REV (`old_sha256` is REV's file).
+- `written`, `reverted`, `failure`, `new_errors`, `fixed_errors`, `new_warnings`: as in
+  `spec batch`, comparing REV with REV plus the applied ops; `written` is true only with
+  `--yes` once the main checkout has the files.
+
+Exit 0 when nothing failed, even with pending or `precondition` ops (they are in the
+document, not errors of the command); 1 when `reverted` or `failure`; 2 for errors that
+stop it before anything is planned, as `{"schema":2,"op":"replay","error":{…}}`. Without
+`--json`: the revision, one line per op with its status (and what it clashes with, or
+why it was refused), the diffs, and the outcome. It is part of `spec`, so a front end
+that delegates `spec` (§1.8) delegates it too.
 
 ## 2. Configuration compiler (`nix/compiler`)
 

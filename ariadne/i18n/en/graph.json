@@ -153,5 +153,6 @@
   "graph.not_taken": "{path} does not take {role} of {set}.",
   "graph.no_description": "{path} has no description.",
   "graph.already_description": "{path} already has that description.",
-  "graph.deleted": "Deleted: {path}. The configuration still compiles."
+  "graph.deleted": "Deleted: {path}. The configuration still compiles.",
+  "graph.not_a_map": "{ref} is not a map slot (an attribute set): a key of it cannot be set on its own; set the whole value."
 }

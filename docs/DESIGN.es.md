@@ -330,6 +330,7 @@ Operaciones del atlas y lo que hacen en los archivos:
 | Apagar un nodo para un usuario | añade el nodo a `off` en `user.toml` o `on/<H>.toml` |
 | Quitar un nodo del ecosistema para todos | lo quita del conjunto (o lo corta dentro del conjunto) |
 | Cambiar un valor en una máquina | escribe el hueco en `host.toml` (queda como desvío) |
+| Cambiar una entrada de un hueco de mapa (los colores de una aplicación, por ejemplo) | `set P.S.CLAVE`: escribe solo esa clave; el mapa sigue siendo un valor, que decide entero el archivo más cercano |
 | Agrupar máquinas | crea un conjunto de rol y lo conecta a cada una |
 | Crear una colección (un ecosistema, un conjunto de rol, uno vacío para llenarlo) | `new-set`: crea `sets/<S>.toml`, con su descripción si se da |
 | Describirla | `describe`: escribe `description` en el conjunto |

@@ -128,6 +128,12 @@ The API, for callers in this repository:
 | `commutes(a, b)` | `independent` / `same` / `clash` |
 | `needs(a, b)`, `named_set(op)`, `set_of(op)` | `a` needs `b`'s `new-set` (it names the set or edits its file); the set an op names; the set an op's target is |
 | `roles_of(value)`, `take_value(roles)` | a `[take]` entry as a list of roles; the one shape `take` writes |
+
+Map slots (`set`/`unset` of `P.S.KEY`, SPEC §1.4) rest on `tomledit`: `[table.sub]`
+headers are tables named `"P.S"` (`tables(text)`, `has_key(text, table, key)` tell the
+form a map is written in), `drop_table(text, name)` removes one, and `format_value`
+writes a dict as an inline table. `ops._apply_map_key` picks the form; `graph.plan_edit`
+checks the slot is a map (`_is_map`: "attribute set" in the catalog's type).
 | `commit_entry(repo, prefix, sha)`, `log(repo, rev)` | the Git side of `ariadne ops` |
 
 **The set and role ops** (`new-set`, `rm-set`, `describe`, `take`, `untake`, SPEC §1.4)

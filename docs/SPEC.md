@@ -242,8 +242,10 @@ A user-scope slot needs `--user` unless the machine hosts exactly one user.
 
 | OP | Arguments | Change in the target file |
 |---|---|---|
-| `set` | `P.S VALUE` | `[P] S = VALUE`; VALUE is a TOML literal (`true`, `3`, `"x"`, `["a"]`), anything else a string |
-| `unset` | `P.S` | removes `S` (and `[P]` if nothing is left in it) |
+| `set` | `P.S VALUE` | `[P] S = VALUE`; VALUE is a TOML literal (`true`, `3`, `"x"`, `["a"]`, `{ a = "x" }`), anything else a string |
+| `set` | `P.S.KEY VALUE` | one key of a map slot (an attribute set): `KEY = VALUE` in the map, in the form the file writes it (below) |
+| `unset` | `P.S` | removes `S` (and `[P]` if nothing is left in it; a map written as `[P.S]` goes with its lines) |
+| `unset` | `P.S.KEY` | removes one key of a map slot; the last key removed removes the slot from the file |
 | `add` / `remove` | `P.S ITEM` | adds / removes ITEM in the file's own list; only for list slots. `remove` of an item that comes from elsewhere is refused (`graph_noop`), pointing at `explain` |
 | `attach` / `detach` | `NODE` | adds / removes NODE (a set or a primitive) in the top-level `use` list; `attach` of a node a primitive owns is `graph_owned_in_use` (attach its origin), `detach` of one is allowed |
 | `off` / `on` | `NODE` | adds / removes NODE (any node, at any depth) in the top-level `off` list; a user may not cut a host-level node (`graph_wrong_scope`) |
@@ -270,6 +272,23 @@ hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
 `accepts` for that kind of file (`graph_wrong_scope`, saying where it goes),
 `attach`, `detach`, `off` and `on` need an existing node, and a set may not use itself. An edit that would change
 nothing is `graph_noop` (with `--idempotent`, status `already`: below).
+
+**Map slots.** A slot whose type is an attribute set (the catalog's `type` says
+"attribute set", as `attrsOf str` does) can be edited one key at a time with `P.S.KEY`
+(KEY a bare key), or set whole with an inline table. A map is one value (`single`): the
+nearest layer that gives it decides it whole, so a file that gives one key gives the
+map. `set`/`unset` of `P.S.KEY` is `graph_not_a_map` on a slot that is not a map, or
+when the file's `P.S` holds something other than a table; the Nix spec
+giving the map at all is `graph_from_nix` for `set`, and for an `unset` of a key the
+file does not give. The key goes where the file has the map: rewritten in place in an
+inline table (`apps = { kitty = "pywal" }`, its trailing comment kept), or as a line of
+its own in a `[P.S]` subtable (comments kept); a map the file does not give yet becomes
+a `[P.S]` subtable right after `[P]` (at the end without `[P]`). Removing the last key
+leaves no `{}` behind: the file stops giving the slot (an empty table is no table,
+§1.5), and lower layers show again; to give an explicit empty map, `set P.S {}`. A
+whole `set P.S {…}` or `unset P.S` replaces a `[P.S]` subtable (with its comments) by
+the inline value or by nothing. Map keys written as dotted keys (`apps.kitty = "x"`
+inside `[P]`) are refused (`graph_cannot_edit`), not guessed.
 
 **Sets and roles.** A set *exists* when the graph has it (from a TOML file, the Nix spec
 or both) or, in a batch, when an earlier edit created its file; one an earlier edit
@@ -376,7 +395,7 @@ expected with two hashes: `graph_bad_expect`. Without `--yes` it is checked too.
 already listed, `detach`/`on` of one not listed, `add` of an item in the file's
 list, `remove` of one not in it, `unset` of a slot the file does not give, and
 `set` of a slot the file already gives that value (the same TOML value: `true` is
-not `1`), `new-set` of a set that exists (with no DESCRIPTION, or the one it has),
+not `1`), the same for one key of a map (`unset` of a key the map does not have), `new-set` of a set that exists (with no DESCRIPTION, or the one it has),
 `rm-set` of one that does not, `describe` to the text the file has, `take` of a role the
 file takes and `untake` of one it does not. An `already` edit exits 0, writes nothing and does not evaluate again
 (`created` is false: a missing file stays missing). The other checks (unknown names,
@@ -415,7 +434,8 @@ not exist), whose `expect` joins `--expect` (the same path with two hashes:
 `graph_batch_invalid`, index null; a bad `expect`: the same). `op` is one of the thirteen above and `args` are its arguments as strings,
 exactly as on the command line (`set`: `["P.S", "VALUE"]` with VALUE a TOML
 literal; `unset`: `["P.S"]`; `add`/`remove`: `["P.S", "ITEM"]`; `attach`,
-`detach`, `off`, `on`: `["NODE"]`; `new-set`: `[]` or `["DESCRIPTION"]`; `rm-set`:
+`detach`, `off`, `on`: `["NODE"]`; `set`/`unset` of one key of a map: `["P.S.KEY",
+"VALUE"]`/`["P.S.KEY"]`; `new-set`: `[]` or `["DESCRIPTION"]`; `rm-set`:
 `[]`; `describe`: `["TEXT"]`; `take`/`untake`: `["SET", "ROLE"]`). The edits are planned in order, each on the
 files as the edits before it left them (several may touch the same file), with
 the same checks as the single op: a set an earlier edit created can be attached,
@@ -547,8 +567,11 @@ set (to ask them) is not in the graph yet; when it is, the warning gains `owners
 Spec files are small and hand-written, so edits keep their comments and layout:
 a replaced one-line value keeps its trailing comment, a new key goes after the
 table's last key, a new top-level key stays above the first table (with a blank
-line before it), a new table goes at the end. Only bare keys, top-level and one
-`[table]` level. Every edit is checked: the new text is parsed and must equal the
+line before it), a new table goes at the end, and a new `[P.S]` subtable (a map slot)
+right after `[P]`'s own lines, with a blank line before it. Only bare keys, top-level,
+`[table]` and `[table.sub]` (two bare keys); a map value is written as an inline table
+on one line, `{ key = "value", other = 1 }` (`{}` when empty; a key that is not bare is
+quoted). Every edit is checked: the new text is parsed and must equal the
 old data with exactly that change (an empty table counts as absent), otherwise
 `TomlEditError` and nothing is written (`graph_cannot_edit`). That check is what
 protects files the line scanner misreads (dotted keys, inline tables, a
@@ -582,10 +605,13 @@ refuses any malformed trailer), so a commit that carries one is `manual` for it 
 `ops`): the tool moving it carries the diff instead, which is always safe, and nothing
 is misread. A change of meaning, or of an existing op's arguments, would be version 2. VALUE is read as `spec` reads it (a TOML literal, else a
 plain string) and written back as the one TOML literal the editor (§1.5) writes for
-it: `fast`, `"fast"` and `'fast'` → `"fast"`; `[ 1,2 ]` → `[1, 2]`; `1.50` → `1.5`.
+it: `fast`, `"fast"` and `'fast'` → `"fast"`; `[ 1,2 ]` → `[1, 2]`; `1.50` → `1.5`; `{a="x"}` → `{ a = "x" }` (an inline table, a whole map).
 Parsing the canonical literal gives the same value, and canonicalizing it again
-changes nothing. Values that are not booleans, numbers, strings or lists of them
-(inline tables, dates) are refused (`ops_invalid`), as `spec` refuses to write them.
+changes nothing. Values that are not booleans, numbers, strings, inline tables or lists
+of them (dates) are refused (`ops_invalid`), as `spec` refuses to write them. `P.S.KEY`
+(three bare keys, `set` and `unset` only) names one key of a map slot; an older reader
+refuses it and inline tables as `ops_invalid`, so this too stays version 1 (a commit
+with them is manual there).
 Whether a set name or a role exists is the graph's question (`spec`), not the format's.
 
 The **compact JSON** of an op is its keys in the order `v`, `op`, `target`, `args`,
@@ -629,6 +655,12 @@ has another one). The new ops:
   (empty included) is `already` when there is no DESCRIPTION or it is the file's.
 - `rm-set`: the file goes (its text is null); `already` when it is absent.
 - `describe`: the top-level `description`, like `set` of a key; an empty TEXT removes it.
+- `set`/`unset` of `P.S.KEY`: one key of the map at `P.S`, in its inline table or its
+  `[P.S]` subtable (a new subtable when there is neither); `already` when the key has
+  that value (or, for `unset`, is not there); the last key removed removes the slot;
+  `ops_not_a_table` when `P.S` holds something that is not a map. A whole `set`/`unset`
+  of `P.S` written as a `[P.S]` subtable replaces the subtable (`already`, and left in
+  its form, when the map is equal).
 - `take`/`untake`: `[take] SET` read as a list of roles (a string is one role); `take`
   appends ROLE, `untake` removes it, and the result is written back in one shape: one
   role a string, several a list, none no key.
@@ -671,7 +703,8 @@ one per line. Errors (`--json`: the document of §1): `ops_not_a_repo`,
 `refs/heads/commutes` (`refs/heads/infer`).
 
 **Commutation.** `ops.commutes(a, b)` → `independent` | `same` | `clash`, from each
-op's **key**: `(file, "P.S")` for `set`, `unset`, `add`, `remove`; `(file, "use")`
+op's **key**: `(file, "P.S")` for `set`, `unset`, `add`, `remove` (`(file, "P.S.KEY")` for
+one key of a map); `(file, "use")`
 for `attach`, `detach`; `(file, "off")` for `off`, `on`; `(file, "description")` for
 `describe`; `(file, "take.SET")` for `take`, `untake`; and `(file, "*")`, the file itself,
 for `new-set` and `rm-set`. The rows below the line are those of the newer ops; they also
@@ -687,6 +720,8 @@ look at the set an op **names** (an `attach`/`detach`/`off`/`on` of `S` or `S/RO
 | `set S a` vs `set S b` (canonical literals differ: `1` vs `1.0` too) | `clash` |
 | `set` vs `unset` of the same slot | `clash` |
 | `set` or `unset` vs `add`/`remove` on the same slot (a whole list against one item, `union` slots included) | `clash` |
+| `set`/`unset` of `P.S.K1` vs of `P.S.K2` (two keys of one map) | `independent` |
+| `set`/`unset` of `P.S` vs any op on `P.S.KEY` (a whole map against one of its keys) | `clash` |
 | `take S R` vs `take S R`, `untake` twice; `describe` twice with the same TEXT | `same` |
 | `take S R` vs `untake S R`; `describe a` vs `describe b` | `clash` |
 | `take`/`untake` of different roles, or of another set's | `independent` |
@@ -767,7 +802,7 @@ a tool that commits (nixctl) can put them in trailers. It reads Git and the file
 | `bad_file` | a side is not UTF-8 TOML |
 | `no_target` | no target has this file |
 | `frame` | a frame key no op writes changed: `users`, `roles`, `from`, a `description` outside a set file, a `take` outside a host file… |
-| `shape` | a change ops cannot write: `use`/`off` not a list of strings, a top-level key that is neither a frame key nor a table, a nested or inline table, a value that is not a boolean, number, string or list of them (a date), a quoted key |
+| `shape` | a change ops cannot write: `use`/`off` not a list of strings, a top-level key that is neither a frame key nor a table, a value that is not a boolean, number, string, inline table or list of them (a date), a quoted key (also a map key) |
 | `reorder` | a list kept its items in another order, or (`use`/`off`) its new order cannot be reached by appending and removing |
 | `cannot_apply` | an inferred op cannot be applied to REV's file (`ops_cannot_edit`…) |
 | `data` | replaying gives other data: an explicit empty `use = []`/`off = []`, an empty new host or user file, `description = ""` (an empty TEXT removes the key) |
@@ -786,7 +821,10 @@ a tool that commits (nixctl) can put them in trailers. It reads Git and the file
   (roles as lists, a string being one; exact when the after file writes each entry in
   the one shape `take` writes, else `format`). A primitive table, each slot in its
   order: a value removed → `unset` (after the table's other edits, so the table keeps
-  its place); a list of strings that only gained or lost items, the gained ones at the
+  its place); a map that keeps keys, or a new one the after file writes as a `[P.S]`
+  subtable → `set P.S.KEY` for each key gained or changed, in its order, then `unset
+  P.S.KEY` for each lost (a new map written inline, `{}`, or a map against another kind
+  of value → one whole `set`); a list of strings that only gained or lost items, the gained ones at the
   end in order → `add` each, then `remove` each (items commute where a whole value does
   not); any other new or changed value → `set` with its canonical literal (a list whose
   new items are not at the end, or not strings, is set whole; `1` → `1.0` is a change).

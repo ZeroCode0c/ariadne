@@ -6,7 +6,7 @@
   "ops.bad_value": "The value {value} cannot be written as TOML: {error}",
   "ops.bad_op": "Unknown op {op} (there are: {ops}).",
   "ops.bad_args": "{op} takes {n} string arguments: {names}.",
-  "ops.bad_slot": "{ref} is not PRIMITIVE.SLOT.",
+  "ops.bad_slot": "{ref} is not PRIMITIVE.SLOT (or, for set and unset, PRIMITIVE.SLOT.KEY: one key of a map).",
   "ops.not_an_op": "An op is an object {\"v\", \"op\", \"target\", \"args\"}.",
   "ops.bad_version": "Op format version {v} is not supported (this Ariadne reads {version}).",
   "ops.bad_file": "{path} is not valid TOML: {error}",
@@ -42,5 +42,6 @@
   "ops.infer_format": "replaying the inferred ops gives the same data but not the same bytes (comments, spacing or order differ) in {path}.",
   "ops.bad_op_target": "{op} takes a {kind}:NAME target.",
   "ops.set_exists": "{path} exists with another description ({description}).",
-  "ops.take_not_table": "`take` is not a [take] table"
+  "ops.take_not_table": "`take` is not a [take] table",
+  "ops.not_a_table": "{ref} in {path} is not a map (a table)."
 }

@@ -6,7 +6,7 @@
   "ops.bad_value": "El valor {value} no se puede escribir como TOML: {error}",
   "ops.bad_op": "Operación desconocida {op} (existen: {ops}).",
   "ops.bad_args": "{op} lleva {n} argumentos de texto: {names}.",
-  "ops.bad_slot": "{ref} no es PRIMITIVA.HUECO.",
+  "ops.bad_slot": "{ref} no es PRIMITIVA.HUECO (o, para set y unset, PRIMITIVA.HUECO.CLAVE: una clave de un mapa).",
   "ops.not_an_op": "Una operación es un objeto {\"v\", \"op\", \"target\", \"args\"}.",
   "ops.bad_version": "La versión {v} del formato de operaciones no está soportada (este Ariadne lee la {version}).",
   "ops.bad_file": "{path} no es TOML válido: {error}",
@@ -42,5 +42,6 @@
   "ops.infer_format": "reproducir las operaciones deducidas da los mismos datos pero no los mismos bytes (comentarios, espacios u orden) en {path}.",
   "ops.bad_op_target": "{op} lleva un objetivo {kind}:NOMBRE.",
   "ops.set_exists": "{path} existe con otra descripción ({description}).",
-  "ops.take_not_table": "`take` no es una tabla [take]"
+  "ops.take_not_table": "`take` no es una tabla [take]",
+  "ops.not_a_table": "{ref} en {path} no es un mapa (una tabla)."
 }

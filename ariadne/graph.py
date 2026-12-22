@@ -510,6 +510,11 @@ def _is_list(meta) -> bool:
     return meta.get("merge") == "union" or str(meta.get("type", "")).startswith("list of")
 
 
+def _is_map(meta) -> bool:
+    """An attribute set slot (`attrsOf …`, `attrs`; the compiler's type description)."""
+    return "attribute set" in str(meta.get("type", ""))
+
+
 OWNED_KINDS = ("fragment", "effect")
 CHANGED, ALREADY = "changed", "already"
 
@@ -850,6 +855,27 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         else:
             noop = t("graph.not_listed", name=name, list=key, path=path)
         args = [name]
+    elif op in ("set", "unset") and ref.count(".") == 2:  # one key of a map slot
+        slot_ref, _, k = ref.rpartition(".")
+        prim, slot, meta = _check_slot(doc, kind, slot_ref)
+        if not _is_map(meta):
+            raise AriadneError("graph_not_a_map", t("graph.not_a_map", ref=slot_ref))
+        data = current()
+        whole = (data.get(prim) or {}).get(slot) if isinstance(data.get(prim), dict) else None
+        mine = whole.get(k) if isinstance(whole, dict) else None
+        theirs = ((nix or {}).get("values") or {}).get(prim, {}).get(slot)
+        # A map is one value (`single`): Nix giving it decides it all, as for `set`.
+        if theirs is not None and (op == "set" or mine is None):
+            from_nix(slot_ref)
+        if op == "set":
+            if idempotent and mine is not None and _same(mine, value):
+                return already(t("graph.already_value", ref=ref, value=_value(value), path=path))
+            try:
+                args = [ref, tomledit.format_value(value)]
+            except tomledit.TomlEditError as e:
+                raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=str(e)))
+        else:
+            args, noop = [ref], t("graph.not_in_file", ref=ref, path=path)
     else:
         prim, slot, meta = _check_slot(doc, kind, ref)
         data = current()
@@ -883,6 +909,8 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
     try:
         new, status = ops_.apply(old_text, canonical_op)
     except ops_.OpError as e:
+        if e.code == "ops_not_a_table":
+            raise AriadneError("graph_not_a_map", t("graph.not_a_map", ref=ref.rpartition(".")[0]))
         if e.code == "ops_not_a_list":
             what = {"attach": USE_KEY, "detach": USE_KEY, "off": OFF_KEY, "on": OFF_KEY}.get(op) \
                 or (f"{ops_.TAKE_KEY}.{ref}" if op in ("take", "untake") else ref or op)
@@ -1604,8 +1632,8 @@ def register(sub) -> None:
         p.add_argument("--here", metavar="TARGET", help=t("graph.opt_here"))
         p.set_defaults(func=_edit_cmd)
 
-    op("set", ("slot", "PRIMITIVE.SLOT"), ("value", "VALUE"))
-    op("unset", ("slot", "PRIMITIVE.SLOT"))
+    op("set", ("slot", "PRIMITIVE.SLOT[.KEY]"), ("value", "VALUE"))
+    op("unset", ("slot", "PRIMITIVE.SLOT[.KEY]"))
     op("add", ("slot", "PRIMITIVE.SLOT"), ("item", "ITEM"))
     op("remove", ("slot", "PRIMITIVE.SLOT"), ("item", "ITEM"))
     op("attach", ("name", "NODE"))

@@ -32,11 +32,14 @@ def test_set_values_have_one_spelling(raw, canon):
     assert ops.canonical_value(canon) == canon  # idempotent
 
 
-def test_values_that_are_not_scalars_or_lists_are_refused():
-    for raw in ("{a = 1}", "1979-05-27"):
+def test_values_that_are_not_scalars_lists_or_maps_are_refused():
+    for raw in ("1979-05-27", "{a = 1979-05-27}", "[1979-05-27]"):
         with pytest.raises(ops.OpError) as e:
             ops.canonical_value(raw)
         assert e.value.code == "ops_invalid"
+    # a map is an inline table, one spelling (a whole map slot, SPEC §1.6)
+    assert ops.canonical_value("{a=1,'b c'=\"x\"}") == '{ a = 1, "b c" = "x" }'
+    assert ops.canonical_value("{}") == "{}"
 
 
 @pytest.mark.parametrize("target, canon", [
@@ -66,7 +69,8 @@ def test_targets_that_leave_the_spec_directories(target):
 
 @pytest.mark.parametrize("name, args", [
     ("set", ["engine.mode"]), ("set", ["engine", "1"]), ("add", ["engine.extra", 3]), ("frob", ["x"]),
-    ("attach", [""]), ("unset", ["a.b.c"]), ("on", "x"),
+    ("attach", [""]), ("unset", ["a.b.c.d"]), ("add", ["a.b.c", "x"]), ("remove", ["a.b.c", "x"]),
+    ("set", ["a.b.", "1"]), ("unset", ["a..c"]), ("on", "x"),
 ])
 def test_bad_ops(name, args):
     with pytest.raises(ops.OpError) as e:

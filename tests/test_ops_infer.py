@@ -126,9 +126,10 @@ def test_a_list_slot_prefers_items_and_falls_back_to_set():
     (HOST.replace('users = ["u"]', 'users = ["u", "v"]'), "frame"),
     (HOST + "\n[take]\nwatch = 3\n", "shape"),  # a take that is no role nor list of roles
     ("stray = 1\n" + HOST, "shape"),  # a top-level key that is neither frame nor table
-    (HOST.replace('m = ["k"]', "m = { a = 1 }"), "shape"),
+    (HOST.replace('m = ["k"]', "m = { a = 1979-05-27 }"), "shape"),
     (HOST.replace('m = ["k"]', "m = 1979-05-27"), "shape"),
-    (HOST.replace('[q]\nm = ["k"]\n', '[q.sub]\nm = ["k"]\n'), "shape"),
+    (HOST.replace('m = ["k"]', '"m x" = 1'), "shape"),  # a quoted key
+    (HOST.replace('m = ["k"]', "m.a = 1"), "format"),  # a dotted key: the same map, written inline
     (HOST.replace('use = ["s1", "x"]', 'use = "s1"'), "shape"),
     (HOST.replace('use = ["s1", "x"]  # what it uses', "use = []"), "data"),
     (HOST.replace('m = ["k"]', "m = [\n  \"k\",\n  \"j\",\n]"), "format"),

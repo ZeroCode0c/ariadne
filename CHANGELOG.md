@@ -26,6 +26,14 @@ All notable changes to this project are documented here. The format follows
   `take`/`untake`. The scope warning looks at `untake` on `host:H` (other machines read
   the role); `rm-set` never warns (it is refused while it could change anything).
   `ariadne commands --json` gains `spec_ops`.
+- Map slots (an attribute set, such as `attrsOf str`) edited one key at a time:
+  `spec set TARGET P.S.KEY VALUE` and `unset TARGET P.S.KEY` (SPEC §1.4), in the form
+  the file writes the map (an inline table rewritten in place, or a `[P.S]` subtable
+  with comments kept; a new map becomes a subtable right after `[P]`); the last key
+  removed removes the slot. `set P.S {…}` replaces a whole map (inline tables are now
+  a value `spec` writes). `graph_not_a_map`, `ops_not_a_table`. Ops keep v1 (`P.S.KEY`
+  args); commutation per key, a whole map against one of its keys clashes; `ops infer`
+  infers per-key changes. tomledit edits `[table.sub]` and writes inline tables.
 - The graph (schema 2, additive): per host `take`, what its spec takes as written;
   `nix_spec` entries gain `take` (hosts) and `description` (sets) when the Nix spec
   gives them, so `spec` refuses to edit those in TOML (`graph_from_nix`).

@@ -72,10 +72,12 @@ def _norm(data: dict) -> dict:
     return out
 
 
-def _infer_ops(target: str, old: dict, new: dict, *, created: bool = False) -> tuple[list[dict], list[tuple[str, dict]]]:
+def _infer_ops(target: str, old: dict, new: dict, *, created: bool = False,
+               subtables: set | frozenset = frozenset()) -> tuple[list[dict], list[tuple[str, dict]]]:
     """The ops from data `old` to data `new`, and the reasons (code, params) for every
     part of the difference they cannot express, in file order. `created`: the file did
-    not exist before (a new set file starts with `new-set`)."""
+    not exist before (a new set file starts with `new-set`). `subtables`: the `[P.S]`
+    headers of the new text (a map written that way is edited key by key)."""
     out, why = [], []
     kind = target.split(":", 1)[0]
     D = ops.DESCRIPTION_KEY
@@ -165,11 +167,14 @@ def _infer_ops(target: str, old: dict, new: dict, *, created: bool = False) -> t
             ref = f"{prim}.{slot}"
             if _same(x, y):
                 continue
-            if not tomledit.BARE_KEY.match(slot) or isinstance(x, dict) or isinstance(y, dict):
+            if not tomledit.BARE_KEY.match(slot):
                 why.append((SHAPE, {"ref": ref}))
                 continue
             if y is None:
                 unsets.append(ref)
+                continue
+            if isinstance(y, dict) and y and (isinstance(x, dict) and x or (x is None and ref in subtables)):
+                _map_ops(ref, x or {}, y, op, why)  # a map: key by key
                 continue
             try:
                 literal = tomledit.format_value(y)
@@ -193,6 +198,28 @@ def _infer_ops(target: str, old: dict, new: dict, *, created: bool = False) -> t
     return out, why
 
 
+def _map_ops(ref: str, x: dict, y: dict, op, why: list) -> None:
+    """set PRIMITIVE.SLOT.KEY for each key gained or changed (in the new order), then
+    unset for each key lost: the map never empties on the way."""
+    for k in list(y):
+        if _same(x.get(k), y[k]) and k in x:
+            continue
+        try:
+            literal = tomledit.format_value(y[k])
+        except tomledit.TomlEditError:
+            literal = None
+        if not tomledit.BARE_KEY.match(k) or literal is None:
+            why.append((SHAPE, {"ref": f"{ref}.{k}"}))
+            continue
+        op("set", f"{ref}.{k}", literal)
+    for k in x:
+        if k not in y:
+            if not tomledit.BARE_KEY.match(k):
+                why.append((SHAPE, {"ref": f"{ref}.{k}"}))
+                continue
+            op("unset", f"{ref}.{k}")
+
+
 def infer_file(path: str, before: bytes | None, after: bytes | None) -> dict:
     """{"file", "ops", "exact", "reason"} for one spec file between two contents (None:
     absent). `ops` are what could be inferred; only an exact file's ops reproduce it."""
@@ -211,7 +238,7 @@ def infer_file(path: str, before: bytes | None, after: bytes | None) -> dict:
         old, new = (tomllib.loads(x or "") for x in texts)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         return {**doc, "reason": _reason(BAD_FILE, path=path, error=str(e))}
-    found, why = _infer_ops(target, old, new, created=before is None)
+    found, why = _infer_ops(target, old, new, created=before is None, subtables=tomledit.tables(texts[1]))
     doc["ops"] = found
     if why:
         code, params = why[0]

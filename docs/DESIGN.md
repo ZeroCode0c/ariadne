@@ -329,6 +329,7 @@ Atlas operations and what they do to the files:
 | Switch a node off for a user | adds the node to `off` in `user.toml` or `on/<H>.toml` |
 | Remove a node from the ecosystem for everyone | removes it from the set (or cuts it inside the set) |
 | Change a value on a machine | writes the slot in `host.toml` (recorded as a deviation) |
+| Change one entry of a map slot (one application's colours, say) | `set P.S.KEY`: writes that key only; the map is still one value, which the nearest file decides whole |
 | Group machines | creates a role set and connects it to each one |
 | Create a collection (an ecosystem, a role set, an empty one to fill) | `new-set`: creates `sets/<S>.toml`, with its description if given |
 | Describe it | `describe`: writes `description` in the set |

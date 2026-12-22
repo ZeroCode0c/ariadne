@@ -207,7 +207,7 @@ def _propose(before, after, wide: dict, dest: str, raw: list[str], changes: dict
         if scope_heuristic.cut_matches(before, wide, cut, raw) is False:
             return None, "not_equal"
         return [cut], None
-    ref = args[0]
+    ref = ".".join(args[0].split(".")[:2])  # a map key's alternative sets the whole map there
     meta = _slot_meta(before, ref)
     if meta.get("merge") == "union":
         return None, "union"

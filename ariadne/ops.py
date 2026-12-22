@@ -115,7 +115,7 @@ def canonical_target(raw) -> str:
 def canonical_value(raw: str) -> str:
     """A `set` VALUE as the CLI reads it (a TOML literal, else a plain string), written
     back as the one TOML literal tomledit writes for it: `x`, `"x"` → `"x"`; `[ 1,2 ]` →
-    `[1, 2]`. Parsing the result gives the same value again."""
+    `[1, 2]`; `{a="x"}` → `{ a = "x" }`. Parsing the result gives the same value again."""
     try:
         return tomledit.format_value(tomledit.parse_value(raw))
     except tomledit.TomlEditError as e:
@@ -143,8 +143,10 @@ def canonical(op, target, args) -> dict:
         raise _bad_args(op)
     args = list(args)
     if want and want[0] == "slot":
-        prim, dot, slot = args[0].partition(".")
-        if not dot or not tomledit.BARE_KEY.match(prim) or not tomledit.BARE_KEY.match(slot):
+        # PRIMITIVE.SLOT, or for set/unset PRIMITIVE.SLOT.KEY: one key of a map slot
+        parts = args[0].split(".")
+        if len(parts) not in ((2, 3) if op in ("set", "unset") else (2,)) \
+                or not all(tomledit.BARE_KEY.match(x) for x in parts):
             raise OpError("ops_invalid", t("ops.bad_slot", ref=args[0]))
     elif op in NAMING and not all(args):
         raise _bad_args(op)  # a node, a set or a role is never empty
@@ -219,7 +221,8 @@ def target_of(path: str) -> str | None:
 
 
 def key(op: dict) -> tuple[str, str]:
-    """What an op touches: (file, PRIMITIVE.SLOT) for set/unset/add/remove, (file, "use")
+    """What an op touches: (file, PRIMITIVE.SLOT) for set/unset/add/remove (or
+    PRIMITIVE.SLOT.KEY for one key of a map), (file, "use")
     for attach/detach, (file, "off") for off/on, (file, "description") for describe,
     (file, "take.SET") for take/untake and (file, "*"), the file itself, for new-set and
     rm-set."""
@@ -342,6 +345,21 @@ def apply(text: str | None, op: dict) -> tuple[str | None, str]:
             return old, ALREADY
         value = take_value(roles + [role] if name == "take" else [r for r in roles if r != role])
         return _edit(path, old, TAKE_KEY, set_, value, value is None), APPLIED
+    if name in ("set", "unset") and args[0].count(".") == 2:
+        return _apply_map_key(old, data, op, path)
+    if name in ("set", "unset") and args[0] in tomledit.tables(old):
+        # the slot is written as a [P.S] subtable (a map): a whole value replaces it
+        prim, _, slot = args[0].partition(".")
+        mine = data.get(prim, {}).get(slot) if isinstance(data.get(prim), dict) else None
+        if name == "set" and _literal(mine) == args[1]:
+            return old, ALREADY  # the same map: left in its form
+        try:
+            rest = tomledit.drop_table(old, args[0])
+        except tomledit.TomlEditError as e:
+            raise OpError("ops_cannot_edit", t("ops.cannot_edit", path=path, error=str(e))) from e
+        if name == "unset":
+            return rest, APPLIED
+        return _edit(path, rest, prim, slot, tomllib.loads(f"v = {args[1]}")["v"], False), APPLIED
     if name in ("attach", "detach", "off", "on"):
         node = args[0]
         k = USE_KEY if name in ("attach", "detach") else OFF_KEY
@@ -372,6 +390,35 @@ def apply(text: str | None, op: dict) -> tuple[str | None, str]:
             value = mine + [args[1]] if name == "add" else [x for x in mine if x != args[1]]
             remove, status = False, "applied"
     return _edit(path, old, table, k, value, remove), status
+
+
+def _apply_map_key(old: str, data: dict, op: dict, path: str) -> tuple[str, str]:
+    """set/unset of PRIMITIVE.SLOT.KEY: one key of a map slot, in the form the file
+    writes it. An inline table (`slot = { … }` in `[P]`) is rewritten on its line; a
+    `[P.S]` subtable, or no value yet, gets the key as a line of its own (a new subtable
+    goes right after `[P]`). Removing the last key removes the slot from the file (an
+    empty table is no table, SPEC §1.5)."""
+    name, args = op["op"], op["args"]
+    prim, slot, k = args[0].split(".")
+    table = data.get(prim)
+    cur = table.get(slot) if isinstance(table, dict) else None
+    if cur is not None and not isinstance(cur, dict):
+        raise OpError("ops_not_a_table", t("ops.not_a_table", ref=f"{prim}.{slot}", path=path))
+    cur = dict(cur or {})
+    if name == "unset":
+        if k not in cur:
+            return old, ALREADY
+        value, status = None, APPLIED
+    else:
+        value = tomllib.loads(f"v = {args[1]}")["v"]
+        status = ALREADY if k in cur and _literal(cur[k]) == args[1] else APPLIED
+    if tomledit.has_key(old, prim, slot):  # an inline table in [P]
+        if name == "unset":
+            cur.pop(k)
+        else:
+            cur[k] = value
+        return _edit(path, old, prim, slot, cur or None, not cur), status
+    return _edit(path, old, f"{prim}.{slot}", k, value, name == "unset"), status
 
 
 def settle(op_name: str, new: str | None, sure: bool) -> tuple[str | None, bool]:
@@ -450,6 +497,8 @@ def commutes(a: dict, b: dict) -> str:
         return _commutes_file(a, b)
     ka, kb = key(a), key(b)
     if ka != kb:
+        if ka[0] == kb[0] and (ka[1].startswith(kb[1] + ".") or kb[1].startswith(ka[1] + ".")):
+            return "clash"  # a whole map against one of its keys: conservative, like a list and an item
         return "independent"
     oa, ob = a["op"], b["op"]
     if oa in ELEMENT_OPS and ob in ELEMENT_OPS:

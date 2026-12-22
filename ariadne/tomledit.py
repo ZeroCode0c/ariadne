@@ -1,9 +1,11 @@
 """Edit small TOML spec files in place, keeping comments and layout (docs/SPEC.md §1.5).
 
-Only what spec files use: top-level keys and one level of `[table]` with bare keys.
-Every edit is checked: the new text is parsed again and must equal the old data with
-exactly that change. If it does not (dotted keys, inline tables, anything this editor
-does not understand), the edit is refused instead of written.
+Only what spec files use: top-level keys, `[table]` and, for a map slot, `[table.sub]`
+(two bare keys), with bare keys inside. A map is written as such a subtable or as an
+inline table (`{ key = "value" }`), which `format_value` writes on one line. Every edit
+is checked: the new text is parsed again and must equal the old data with exactly that
+change. If it does not (dotted keys, deeper tables, anything this editor does not
+understand), the edit is refused instead of written.
 """
 
 from __future__ import annotations
@@ -13,7 +15,7 @@ import json
 import re
 import tomllib
 
-_HEADER = re.compile(r"^\s*\[\s*([A-Za-z0-9_-]+)\s*\]\s*(#.*)?$")
+_HEADER = re.compile(r"^\s*\[\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)?)\s*\]\s*(#.*)?$")
 _ANY_HEADER = re.compile(r"^\s*\[")
 _KEY = re.compile(r"^(\s*)([A-Za-z0-9_-]+)(\s*=\s*)(.*)$", re.S)
 BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -23,7 +25,19 @@ class TomlEditError(ValueError):
     """The edit cannot be made safely; nothing was changed."""
 
 
+def _name(raw: str) -> str:
+    """A header's table name without spaces: `[ a . b ]` is table "a.b"."""
+    return re.sub(r"\s+", "", raw)
+
+
+def format_key(k: str) -> str:
+    """A key as TOML: bare when it can be, else a basic string."""
+    return k if BARE_KEY.match(k) else json.dumps(k, ensure_ascii=False)
+
+
 def format_value(v) -> str:
+    if isinstance(v, dict):  # an inline table, on one line (TOML 1.0)
+        return "{ " + ", ".join(f"{format_key(k)} = {format_value(x)}" for k, x in v.items()) + " }" if v else "{}"
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, int):
@@ -69,7 +83,7 @@ def _entries(lines: list[str]) -> list[dict]:
         line = lines[i]
         h = _HEADER.match(line)
         if h:
-            table = h.group(1)
+            table = _name(h.group(1))
             i += 1
             continue
         if _ANY_HEADER.match(line):
@@ -96,7 +110,7 @@ def _headers(lines: list[str]) -> list[tuple[int, str | None]]:
     for i, line in enumerate(lines):
         h = _HEADER.match(line)
         if h:
-            out.append((i, h.group(1)))
+            out.append((i, _name(h.group(1))))
         elif _ANY_HEADER.match(line) and not _KEY.match(line):
             out.append((i, None))
     return out
@@ -113,8 +127,12 @@ def _region(lines: list[str], table: str | None) -> tuple[int, int] | None:
     return None
 
 
+def _table_ok(table: str | None) -> bool:
+    return table is None or (len(table.split(".")) <= 2 and all(BARE_KEY.match(p) for p in table.split(".")))
+
+
 def _apply(text: str, table: str | None, key: str, value, remove: bool) -> str:
-    if not BARE_KEY.match(key) or (table is not None and not BARE_KEY.match(table)):
+    if not BARE_KEY.match(key) or not _table_ok(table):
         raise TomlEditError(f"only bare keys can be edited: {table}.{key}")
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -152,6 +170,16 @@ def _apply(text: str, table: str | None, key: str, value, remove: bool) -> str:
         return "".join(lines)
 
     region = _region(lines, table)
+    parent = _region(lines, table.split(".")[0]) if region is None and "." in table else None
+    if parent is not None:  # a new [P.S] right after [P]'s own lines, a blank line before
+        at = parent[1]
+        while at > parent[0] and not lines[at - 1].strip():
+            at -= 1
+        block = ["\n", f"[{table}]\n", f"{new}\n"]
+        if at < len(lines) and lines[at].strip():
+            block.append("\n")  # keep a blank line before what follows
+        lines[at:at] = block
+        return "".join(lines)
     if region is None:  # a new table at the end
         if lines and lines[-1].strip():
             lines.append("\n")
@@ -173,9 +201,11 @@ def _apply(text: str, table: str | None, key: str, value, remove: bool) -> str:
 
 def _expected(data: dict, table: str | None, key: str, value, remove: bool) -> dict:
     want = copy.deepcopy(data)
-    target = want if table is None else want.setdefault(table, {})
-    if not isinstance(target, dict):
-        raise TomlEditError(f"{table} is not a table")
+    target = want
+    for part in ([] if table is None else table.split(".")):
+        target = target.setdefault(part, {})
+        if not isinstance(target, dict):
+            raise TomlEditError(f"{table} is not a table")
     if remove:
         target.pop(key, None)
     else:
@@ -184,8 +214,15 @@ def _expected(data: dict, table: str | None, key: str, value, remove: bool) -> d
 
 
 def _norm(data: dict) -> dict:
-    """An empty table means the same with or without its header."""
-    return {k: v for k, v in data.items() if not (isinstance(v, dict) and not v)}
+    """An empty table means the same with or without its header, at any depth."""
+    out = {}
+    for k, v in data.items():
+        if isinstance(v, dict):
+            v = _norm(v)
+            if not v:
+                continue
+        out[k] = v
+    return out
 
 
 def edit(text: str, table: str | None, key: str, value=None, *, remove: bool = False) -> str:
@@ -201,6 +238,49 @@ def edit(text: str, table: str | None, key: str, value=None, *, remove: bool = F
     except tomllib.TOMLDecodeError as e:
         raise TomlEditError(f"the edit would break the file: {e}") from e
     if _norm(got) != _expected(data, table, key, value, remove):
+        raise TomlEditError("the file uses a layout this editor does not change safely")
+    return new
+
+
+def tables(text: str) -> set[str]:
+    """The `[table]` and `[table.sub]` headers a text has, by name."""
+    return {name for _, name in _headers(text.splitlines()) if name is not None}
+
+
+def has_key(text: str, table: str | None, key: str) -> bool:
+    """Is `key` written in `table` as a line of its own (`key = …`)?"""
+    return any(e["table"] == table and e["key"] == key for e in _entries(text.splitlines(keepends=True)))
+
+
+def drop_table(text: str, name: str) -> str:
+    """Remove the table `[name]` with its lines (up to the next header), checked like an
+    edit: the result must be the old data without that table."""
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        raise TomlEditError(f"the file is not valid TOML: {e}") from e
+    lines = text.splitlines(keepends=True)
+    heads = _headers(lines)
+    for n, (i, h) in enumerate(heads):
+        if h == name:
+            end = heads[n + 1][0] if n + 1 < len(heads) else len(lines)
+            del lines[i:end]
+            if i > 0 and not lines[i - 1].strip() and (i >= len(lines) or not lines[i].strip()):
+                del lines[i - 1]
+            break
+    new = "".join(lines)
+    want = copy.deepcopy(data)
+    *parents, last = name.split(".")
+    target = want
+    for part in parents:
+        target = target.get(part) if isinstance(target, dict) else None
+    if isinstance(target, dict):
+        target.pop(last, None)
+    try:
+        got = tomllib.loads(new)
+    except tomllib.TOMLDecodeError as e:
+        raise TomlEditError(f"the edit would break the file: {e}") from e
+    if _norm(got) != _norm(want):
         raise TomlEditError("the file uses a layout this editor does not change safely")
     return new
 

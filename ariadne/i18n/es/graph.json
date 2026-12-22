@@ -153,5 +153,6 @@
   "graph.not_taken": "{path} no toma el rol {role} de {set}.",
   "graph.no_description": "{path} no tiene descripción.",
   "graph.already_description": "{path} ya tiene esa descripción.",
-  "graph.deleted": "Borrado: {path}. La configuración sigue compilando."
+  "graph.deleted": "Borrado: {path}. La configuración sigue compilando.",
+  "graph.not_a_map": "{ref} no es un hueco de mapa (un conjunto de atributos): no se puede dar valor a una clave suya por separado; da el valor entero."
 }

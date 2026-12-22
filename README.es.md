@@ -1,0 +1,25 @@
+# Ariadne
+
+[English](README.md) · **Español**
+
+Un compilador de configuración para flakes de NixOS, y una CLI sobre el grafo que produce.
+
+Escribes una vez módulos generales (*primitivas*) y dices por máquina, por usuario y en
+*conjuntos* con nombre cuáles están encendidas y con qué valores (archivos de
+especificación TOML). Ariadne comprueba la especificación al evaluar el flake, la
+convierte en módulos de NixOS y Home Manager, y publica un grafo de qué compone cada
+máquina y por qué. La CLI `ariadne` enseña ese grafo (`graph`, `check`, `explain`) y
+edita la especificación que hay detrás (`spec`), conservando un cambio solo si el flake
+sigue compilando.
+
+**Estado: experimental.** Las interfaces pueden cambiar. Contrato: [docs/SPEC.md](docs/SPEC.md);
+diseño: [docs/DESIGN.es.md](docs/DESIGN.es.md).
+
+```nix
+# flake.nix
+c = ariadne.lib.compiler { lib = nixpkgs.lib; root = ./.; primitives = [ ./modules/foo ]; };
+nixosConfigurations.desktop = nixpkgs.lib.nixosSystem { modules = [ (c.nixos "desktop") ]; };
+ariadne.graph = c.graph [ "desktop" ];
+```
+
+Licencia MIT.

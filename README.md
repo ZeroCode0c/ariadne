@@ -1,5 +1,7 @@
 # Ariadne
 
+**English** · [Español](README.es.md)
+
 A configuration compiler for NixOS flakes, and a CLI over the graph it produces.
 
 You write general modules (*primitives*) once, and say per machine, per user and in

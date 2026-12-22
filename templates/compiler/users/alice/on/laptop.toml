@@ -1,0 +1,3 @@
+# alice on laptop only: nearer than her user.toml, so it decides there.
+[git]
+editor = "nano"

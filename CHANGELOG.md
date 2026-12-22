@@ -14,9 +14,21 @@ All notable changes to this project are documented here. The format follows
   (returned in `pending`, with the op it clashes with) or `precondition` (with the
   error `spec` gives); one evaluation at the end; `--yes` writes only files that are
   as at REV (`graph_concurrent_edit` otherwise); `replay_invalid`.
+- `nix flake init -t github:ZeroCode0c/ariadne#compiler`: an example flake with two
+  machines, one user, four primitives, a set, a cut and a role between the machines;
+  `checks.template` compiles its spec, and CI runs its `nix flake check` against the
+  checkout.
+- `docs/COMPARISON.md`: the same tasks with plain NixOS modules, den, Clan and Ariadne,
+  and what Ariadne does not do.
 - `--reference-lock-file PATH` / `$ARIADNE_REFERENCE_LOCK_FILE`: every evaluation reads that
   lock instead of the flake's own (for front ends that keep a machine's lock outside
   the repo); `diff`'s per-revision cache is keyed by it.
+
+### Changed
+
+- README (English and Spanish) rewritten for people who do not know the project: the
+  problem, the core ideas, a quick start with the template, the commands and the
+  status.
 
 ### Added
 

@@ -1,0 +1,17 @@
+# A relationship between machines. The machine that takes `server` runs the cache; the
+# ones that take `client` read where it is from the role. Moving the cache to another
+# machine is one line in two host.toml files, and nothing else changes.
+description = "A binary cache on one machine, used by the others."
+
+[roles.server]
+description = "Runs the cache."
+use = ["cache-server"]
+
+[roles.client]
+description = "Pulls from the cache."
+many = true
+use = ["cache-client"]
+
+[roles.client.from.cache-client]
+server = { role = "server" }                              # the server's host name
+port = { role = "server", slot = "cache-server.port" }    # its port, as it decides it

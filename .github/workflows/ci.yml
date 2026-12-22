@@ -29,3 +29,5 @@ jobs:
       - uses: actions/checkout@v7
       - uses: cachix/install-nix-action@v32
       - run: nix flake check -L
+      - name: Template evaluates with this checkout
+        run: nix flake check -L --no-write-lock-file ./templates/compiler --override-input ariadne "path:$PWD"

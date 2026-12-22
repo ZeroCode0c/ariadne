@@ -1,0 +1,10 @@
+# What every machine gets. A set gives values too: they beat the primitive's defaults
+# and lose to the files of whoever uses the set.
+description = "The basics: packages and git."
+use = ["packages", "git"]
+
+[packages]
+system = ["curl", "git"]
+
+[git]
+editor = "vim"

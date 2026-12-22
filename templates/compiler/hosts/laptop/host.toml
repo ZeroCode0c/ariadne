@@ -1,0 +1,6 @@
+users = ["alice"]
+use = ["base", "cache"]
+off = ["git/aliases"]   # a cut by path: git stays, its aliases go, only here
+
+[take]
+cache = "client"

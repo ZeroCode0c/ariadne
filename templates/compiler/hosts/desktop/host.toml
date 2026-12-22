@@ -1,0 +1,11 @@
+users = ["alice"]
+use = ["base", "cache"]
+
+[take]
+cache = "server"
+
+[packages]
+system = ["htop"]       # added to what base gives (a union list)
+
+[cache-server]
+port = 5001             # this machine's own decision; the clients read it

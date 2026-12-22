@@ -60,6 +60,33 @@ let
   l = { name = "l"; kind = "legacy"; nixos = dummy; legacyOf = [ "H" ]; };
   lh = { name = "lh"; kind = "legacy"; home = dummy; legacyOf = [ "H" ]; };
 
+  # Roles (SPEC §2.7): a server and its client, as in "watch videos together".
+  srv = {
+    name = "srv"; kind = "service"; nixos = dummy;
+    slots = {
+      port = { scope = "host"; type = types.int; default = 8999; };
+      label = { scope = "host"; type = types.str; default = "box"; };
+      peers = { scope = "host"; type = types.listOf types.str; default = [ ]; };
+      mine = { scope = "user"; type = types.int; default = 0; };
+    };
+  };
+  cl = {
+    name = "cl"; kind = "program"; nixos = dummy;
+    slots = {
+      server = { scope = "host"; type = types.str; };
+      port = { scope = "host"; type = types.int; };
+      room = { scope = "host"; type = types.str; default = "main"; };
+    };
+  };
+  # sp: everyone gets the client, which reads the server's name and port; the server
+  # role brings the server, which lists the clients (a role many hosts may take).
+  spSet = {
+    use = [ "cl" ];
+    from.cl = { server.role = "server"; port = { role = "server"; slot = "srv.port"; }; };
+    roles.server = { use = [ "srv" ]; from.srv.peers.role = "client"; };
+    roles.client.many = true;
+  };
+
   expectedAccepts = {
     host = [ "host" ];
     user = [ "user" ];
@@ -161,7 +188,126 @@ let
       gives = v: x: let r = builtins.tryEval (builtins.deepSeq x x); in r.success && r.value == v;
       H = ./halves;
 
-      tests = scopeTests fx ++ scopeTests C.catalog ++ cutTests ++ [
+      # --- roles between machines (SPEC §2.7). `hosts` = every host's host.toml.
+      rdiag = { host, hosts, sets ? { sp = spSet; }, catalog ? fx ++ [ srv cl ], users ? { } }:
+        C.diagnose {
+          catalog = map declare catalog;
+          inherit host sets users;
+          hostData = hosts.${host};
+          others = hosts;
+        };
+      three = takes: lib.genAttrs [ "x" "y" "z" ] (h: { users = [ ]; use = [ "sp" ]; } // (takes.${h} or { }));
+      serverOn = h: { ${h}.take.sp = "server"; };
+      rhas = code: d: lib.elem code (codes d);
+      # Moving the server: a host that is not the server sees only the values read from
+      # the role change; nothing else (values, nodes on, errors) moves.
+      moveTests = lib.concatMap (from: map (to:
+        let
+          ports = { x.srv.port = 1001; y.srv.port = 1002; z.srv.port = 1003; };
+          hostsWith = h: lib.mapAttrs (n: v: v // ports.${n}) (three (serverOn h));
+          readers = lib.filter (r: r != from && r != to) [ "x" "y" "z" ];
+          before = r: rdiag { host = r; hosts = hostsWith from; };
+          after = r: rdiag { host = r; hosts = hostsWith to; };
+          changed = r: lib.concatMap (np: lib.concatMap (h: lib.optional ((before r).host.${np}.${h} != (after r).host.${np}.${h}) "${np}.${h}")
+            (builtins.attrNames (before r).host.${np})) (builtins.attrNames (before r).host);
+        in {
+          name = "roles: moving the server from ${from} to ${to} changes only what the others read from it";
+          ok = lib.all (r:
+            clean (before r) && clean (after r)
+            && (after r).host.cl.server == to && (after r).host.cl.port == ports.${to}.srv.port
+            && changed r == (if from == to then [ ] else [ "cl.port" "cl.server" ])
+            && on (before r) == on (after r)
+          ) readers;
+        }) [ "x" "y" "z" ]) [ "x" "y" "z" ];
+      roleTests = moveTests ++ [
+        { name = "roles: the client reads the server's name and port";
+          ok = let d = rdiag { host = "y"; hosts = three (serverOn "x"); }; in clean d && d.host.cl.server == "x" && d.host.cl.port == 8999; }
+        { name = "roles: the server's own file decides the port its clients read";
+          ok = (rdiag { host = "y"; hosts = three (serverOn "x" // { x = { take.sp = "server"; srv.port = 7000; }; }); }).host.cl.port == 7000; }
+        { name = "roles: the server reads itself too";
+          ok = let d = rdiag { host = "x"; hosts = three (serverOn "x"); }; in clean d && d.host.cl.server == "x" && lib.elem "srv" (on d); }
+        { name = "roles: only the host that takes the role gets its part";
+          ok = let h = three (serverOn "x"); in lib.elem "srv" (on (rdiag { host = "x"; hosts = h; })) && !(lib.elem "srv" (on (rdiag { host = "y"; hosts = h; }))); }
+        { name = "roles: the part shows in the tree as kind role, below its set";
+          ok = let d = rdiag { host = "x"; hosts = three (serverOn "x"); }; in d.detail.tree.reached."sp/server".via == [ "sp" "sp/server" ] && d.detail.kindOfNode "sp/server" == "role"; }
+        { name = "roles: nobody takes the role someone reads: role_missing";
+          ok = let d = rdiag { host = "y"; hosts = three { }; }; in rhas "role_missing" d && lib.all (c: lib.elem c [ "role_missing" "missing" ]) (codes d); }
+        { name = "roles: role_missing names the set file and says how to take it";
+          ok = let d = rdiag { host = "y"; hosts = three { }; }; e = lib.findFirst (e: e.code == "role_missing") null d.errors; in e.file == "sets/sp.toml" && lib.hasInfix "take" e.message; }
+        { name = "roles: nobody reads the role, nobody takes it: no error";
+          ok = clean (rdiag { host = "y"; hosts = three { }; sets.sp = removeAttrs spSet [ "from" ] // { cl = { server = "fixed"; port = 1; }; }; }); }
+        { name = "roles: two servers for a single role: role_ambiguous, for the readers and for each server";
+          ok = let h = three (serverOn "x" // serverOn "y"); in rhas "role_ambiguous" (rdiag { host = "z"; hosts = h; })
+            && lib.count (e: e.code == "role_ambiguous" && e.file == "hosts/x/host.toml") (rdiag { host = "x"; hosts = h; }).errors == 1; }
+        { name = "roles: a role many may take gives the list of its hosts, sorted";
+          ok = let d = rdiag { host = "x"; hosts = three (serverOn "x" // { z.take.sp = "client"; y.take.sp = [ "client" ]; }); }; in clean d && d.host.srv.peers == [ "y" "z" ]; }
+        { name = "roles: a role many may take, taken by nobody, gives an empty list";
+          ok = let d = rdiag { host = "x"; hosts = three (serverOn "x"); }; in clean d && d.host.srv.peers == [ ]; }
+        { name = "roles: one host takes two roles of a set";
+          ok = let d = rdiag { host = "x"; hosts = three { x.take.sp = [ "server" "client" ]; }; }; in clean d && d.host.srv.peers == [ "x" ]; }
+        { name = "roles: the layer source says set, role, hosts and slot";
+          ok = let
+            d = rdiag { host = "y"; hosts = three (serverOn "x"); };
+            w = lib.findFirst (x: x.wins) null d.detail.host.cl.port.layers;
+          in w.level == 1 && w.source == { kind = "role"; set = "sp"; role = "server"; hosts = [ "x" ]; slot = "srv.port"; via = [ "sp" ]; attached_in = "hosts/y/host.toml"; path = "sets/sp.toml"; }; }
+        { name = "roles: the own file still decides, as a deviation";
+          ok = let d = rdiag { host = "x"; hosts = three (serverOn "x" // { x = { take.sp = "server"; cl.server = "localhost"; }; }); }; in
+            clean d && d.host.cl.server == "localhost" && lib.any (v: v.ref == "cl.server" && v.set_value == "x") d.detail.deviations; }
+        { name = "roles: a part's values beat its set's common part, without a conflict";
+          ok = let
+            sets.sp = spSet // { srv.label = "common"; roles = spSet.roles // { server = spSet.roles.server // { srv.label = "server"; }; }; };
+            h = three (serverOn "x");
+          in clean (rdiag { host = "x"; hosts = h; inherit sets; }) && (rdiag { host = "x"; hosts = h; inherit sets; }).host.srv.label == "server"; }
+        { name = "roles: a set containing the set beats its part";
+          ok = let
+            sets = { sp = spSet // { roles = spSet.roles // { server = spSet.roles.server // { srv.label = "part"; }; }; }; top = { use = [ "sp" ]; srv.label = "top"; }; };
+            h = lib.mapAttrs (_: v: v // { use = [ "top" ]; }) (three (serverOn "x"));
+            d = rdiag { host = "x"; hosts = h; inherit sets; };
+          in clean d && d.host.srv.label == "top"; }
+        { name = "roles: a host that cuts the role's part does not hold it (and its take warns)";
+          ok = let h = three { x = { take.sp = "server"; off = [ "sp/server" ]; }; }; in
+            rhas "role_missing" (rdiag { host = "y"; hosts = h; }) && warnings (rdiag { host = "x"; hosts = h; }) == 1; }
+        { name = "roles: a host that cuts the set does not hold its roles";
+          ok = rhas "role_missing" (rdiag { host = "y"; hosts = three { x = { take.sp = "server"; off = [ "sp" ]; }; }; }); }
+        { name = "roles: cutting a member of the part keeps the role, the members are what is cut";
+          ok = let h = three { x = { take.sp = "server"; off = [ "srv" ]; }; }; in
+            clean (rdiag { host = "y"; hosts = h; }) && (rdiag { host = "y"; hosts = h; }).host.cl.server == "x" && !(lib.elem "srv" (on (rdiag { host = "x"; hosts = h; }))); }
+        { name = "roles: a user-scope slot can read a role too";
+          ok = let
+            sets.sp = spSet // { use = [ "cl" "t" ]; from = spSet.from // { t.x = { role = "server"; slot = "srv.port"; }; }; };
+            d = rdiag { host = "y"; hosts = three (serverOn "x") // { y = { users = [ "u" ]; use = [ "sp" ]; }; }; inherit sets; users.u = { data = { }; dataOnHost = { }; }; };
+          in clean d && d.users.u.t.x == 8999; }
+        { name = "roles: hosts reading each other's roles in two sets: no recursion";
+          ok = let
+            sets = { sp = spSet; sq = spSet; };
+            h = { x = { users = [ ]; use = [ "sp" "sq" ]; take.sp = "server"; }; y = { users = [ ]; use = [ "sp" "sq" ]; take.sq = "server"; }; };
+            d = rdiag { host = "x"; hosts = h; inherit sets; };
+          # x reads the name from both sets (they disagree: x and y); the ports agree.
+          in !(fails d.errors) && codes d == [ "conflict" ] && d.host.cl.port == 8999; }
+        { name = "roles: a slot a from writes cannot be read by another from: role_chain, no recursion";
+          ok = let
+            sets.sp = spSet // { from.cl = spSet.from.cl // { port = { role = "server"; slot = "cl.server"; }; }; };
+            d = rdiag { host = "y"; hosts = three (serverOn "x"); inherit sets; };
+          in !(fails d.errors) && rhas "role_chain" d; }
+        { name = "roles: from a role the set does not declare"; ok = rhas "unknown" (rdiag { host = "y"; hosts = three (serverOn "x"); sets.sp = spSet // { from.cl.room.role = "nobody"; }; }); }
+        { name = "roles: from a user-scope slot"; ok = rhas "scope" (rdiag { host = "y"; hosts = three (serverOn "x"); sets.sp = spSet // { from.cl.room = { role = "server"; slot = "srv.mine"; }; }; }); }
+        { name = "roles: from a slot that does not exist"; ok = rhas "unknown" (rdiag { host = "y"; hosts = three (serverOn "x"); sets.sp = spSet // { from.cl.room = { role = "server"; slot = "srv.nope"; }; }; }); }
+        { name = "roles: a from that is not { role, slot? }"; ok = rhas "shape" (rdiag { host = "y"; hosts = three (serverOn "x"); sets.sp = spSet // { from.cl.room = "server"; }; }); }
+        { name = "roles: a value and a from for one slot in one part"; ok = rhas "shape" (rdiag { host = "y"; hosts = three (serverOn "x"); sets.sp = spSet // { cl.server = "here"; }; }); }
+        { name = "roles: a value read of another type"; ok = rhas "type" (rdiag { host = "y"; hosts = three (serverOn "x"); sets.sp = spSet // { from.cl = spSet.from.cl // { port = { role = "server"; slot = "srv.label"; }; }; }; }); }
+        { name = "roles: take of a role the set does not declare"; ok = rhas "unknown" (rdiag { host = "x"; hosts = three { x.take.sp = "boss"; }; }); }
+        { name = "roles: take of a set that does not exist"; ok = rhas "unknown" (rdiag { host = "x"; hosts = three (serverOn "x" // { x.take = { sp = "server"; zz = "server"; }; }); }); }
+        { name = "roles: take that is not a table"; ok = rhas "type" (rdiag { host = "x"; hosts = three { x.take = "server"; }; }); }
+        { name = "roles: take of a set the host does not use warns"; ok = let d = rdiag { host = "x"; hosts = three (serverOn "x") // { x = { users = [ ]; take.sp = "server"; }; }; }; in warnings d == 1; }
+        { name = "roles: a part is reached with take, not with use"; ok = rhas "shape" (rdiag { host = "x"; hosts = three (serverOn "x" // { x = { take.sp = "server"; use = [ "sp" "sp/server" ]; }; }); }); }
+        { name = "roles: a part cannot cut (only the set or a host can)"; ok = rhas "shape" (rdiag { host = "x"; hosts = three (serverOn "x"); sets.sp = spSet // { roles = spSet.roles // { client = { many = true; off = [ "cl" ]; }; }; }; }); }
+        { name = "roles: many must be true or false"; ok = rhas "type" (rdiag { host = "x"; hosts = three (serverOn "x"); sets.sp = spSet // { roles = spSet.roles // { client.many = "yes"; }; }; }); }
+        { name = "roles: a part using its own set is a cycle"; ok = rhas "cycle" (rdiag { host = "x"; hosts = three (serverOn "x"); sets.sp = spSet // { roles = spSet.roles // { client.use = [ "sp" ]; }; }; }); }
+        { name = "roles: a user file cannot take"; ok = rhas "unknown" (rdiag { host = "y"; hosts = three (serverOn "x") // { y = { users = [ "u" ]; use = [ "sp" ]; }; }; users.u = { data.take.sp = "server"; dataOnHost = { }; }; }); }
+        { name = "roles: take, roles and from are reserved names"; ok = lib.length (validate [ (a // { name = "take"; }) ]) == 1 && lib.length (validate [ (a // { name = "from"; }) ]) == 1; }
+      ];
+
+      tests = scopeTests fx ++ scopeTests C.catalog ++ cutTests ++ roleTests ++ [
         # --- on is reachable (DESIGN §4.1)
         { name = "nothing used: nothing on"; ok = on (diag { }) == [ ]; }
         { name = "a primitive used directly is on"; ok = on (diag { host.use = [ "a" ]; }) == [ "a" ]; }
@@ -587,6 +733,13 @@ let
       ok = let c = mkWith { root = ./nix-only; spec = { hosts.h.users = [ "bob" ]; users.bob.use = [ "tui" ]; }; } "en"; d = c.diagnose (c.load "h"); in
         d.errors == [ ] && lib.elem "tui" d.usersOn.bob; }
   ];
+  # repo-roles: set watch has roles server and viewer (many); laptop takes both, desktop
+  # is a viewer, media-box only uses the set.
+  R = mkWith { root = ./repo-roles; primitives = [ ./repo-roles/modules/beacon ./repo-roles/modules/viewer ]; } "en";
+  rolesGraph = R.graph [ "desktop" "laptop" "media-box" ];
+  evalHost = h: (lib.evalModules { modules = [ (R.nixos h)
+    { options.out = lib.mkOption { type = types.str; default = "off"; }; options.served = lib.mkOption { type = types.str; default = "off"; }; }
+    { options.warnings = lib.mkOption { type = types.listOf types.str; default = [ ]; }; } ]; }).config;
   repoTests = nixRepoTests ++ [
     { name = "graph is JSON"; ok = (builtins.tryEval (builtins.toJSON graph)).success; }
     { name = "graph: schema, catalog, files"; ok = graph.schema == 1 && map (p: p.name) graph.catalog == [ "engine" "tui" ] && graph.files.host == "hosts/{host}/host.toml"; }
@@ -669,6 +822,20 @@ let
       ok = let c = withLegacy { conformance = { modules = [ ./repo/modules ./repo/legacy ./repo/hosts ]; pending = ./repo/pending-legacy.toml; }; };
                s = (c.graph [ "desktop" ]).conformance; in
         s.in_legacy == 3 && s.pending == 2 && (c.diagnose (c.load "desktop")).errors == [ ]; }
+    { name = "roles: graph is JSON, every host compiles"; ok = (builtins.tryEval (builtins.toJSON rolesGraph)).success && lib.all (h: h.ok) (builtins.attrValues rolesGraph.hosts); }
+    { name = "roles: who holds each role, over the hosts on disk"; ok = rolesGraph.roles == { watch = { server = [ "laptop" ]; viewer = [ "desktop" "laptop" ]; }; }; }
+    { name = "roles: each host lists the roles it holds";
+      ok = rolesGraph.hosts.laptop.roles == [ { set = "watch"; role = "server"; } { set = "watch"; role = "viewer"; } ] && rolesGraph.hosts.media-box.roles == [ ]; }
+    { name = "roles: the set lists its roles and what reads them";
+      ok = let w = rolesGraph.sets.watch; in w.from.viewer.port == { role = "server"; slot = "beacon.port"; } && w.roles.server.use == [ "beacon" ]
+        && w.roles.viewer.many && w.roles.server.from.beacon.viewers == { role = "viewer"; slot = null; }; }
+    { name = "roles: the values read, with a role source"; ok = let v = rolesGraph.hosts.media-box.values.viewer; in
+        v.server.value == "laptop" && v.port.value == 9000 && (lib.findFirst (x: x.wins) null v.port.layers).source.kind == "role"; }
+    { name = "roles: the part is in the tree with kind role"; ok = lib.any (n: n.name == "watch/server" && n.kind == "role") rolesGraph.hosts.laptop.tree; }
+    { name = "roles: NixOS modules get the values (no recursion between hosts)";
+      ok = (evalHost "media-box").out == "laptop:9000" && (evalHost "desktop").out == "laptop:9000"
+        && (evalHost "laptop").served == "port 9000 for desktop,laptop" && (evalHost "desktop").served == "off"; }
+    { name = "roles: the fixture repo's graph has no roles, but gains the fields"; ok = graph.roles == { } && graph.hosts.desktop.roles == [ ] && graph.sets.studio.roles == { }; }
     { name = "a missing host file is a load error, not a crash"; ok = (builtins.head (C.diagnose (C.load "nowhere")).errors).code == "missing"; }
   ];
   fails = x: !(builtins.tryEval (builtins.deepSeq x x)).success;

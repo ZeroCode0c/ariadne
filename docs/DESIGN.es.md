@@ -379,6 +379,41 @@ Pendiente:
 3. **Migrar** lo que queda en la lista de pendientes, empezando por la deuda
    más alta.
 
-Fuera de este diseño por ahora: los roles entre máquinas (servidor y cliente de
-syncplay, NFS), que son aristas entre máquinas y no de uso; y las primitivas
-locales de una sola máquina.
+Fuera de este diseño por ahora: las primitivas locales de una sola máquina.
+Los roles entre máquinas (un servidor y sus clientes), que antes estaban fuera,
+están en §13.
+
+## 13. Roles entre máquinas
+
+Hay valores que hablan de otra máquina: dónde está el servidor del grupo, qué
+equipos pueden entrar en él. Escribirlos a mano en cada máquina es la memoria que
+§8 quiere quitar: mover el servidor obliga a editar a todos, y nada avisa si dos
+máquinas creen ser el servidor o si ninguna lo es.
+
+Un **conjunto declara roles** (`[roles.server]`), cada uno con su **parte**: lo que
+reciben, además de lo común del conjunto, las máquinas que lo **toman**
+(`[take] watch = "server"` en su `host.toml`). Un hueco **lee** su valor de quien
+tiene un rol del mismo conjunto (`[from.viewer] port = { role = "server", slot =
+"beacon.port" }`): su nombre, o un hueco suyo de alcance host. Mover el servidor es
+cambiar una línea. La forma exacta y los errores están en SPEC §2.6.
+
+Por qué así, y no de otra manera:
+
+- **La lectura la declara el conjunto, no la primitiva.** La primitiva sigue siendo
+  general (§3): no sabe de conjuntos ni de nombres de rol, y dos conjuntos pueden
+  conectarla distinto. Lo que se lee es una capa más de conjunto: «el más cercano
+  decide» (§5) y los desvíos (§6) valen tal cual; la máquina puede decidir otro valor.
+- **La parte es un nodo debajo de su conjunto** (`watch/server`). Los cortes son por
+  camino, como siempre (§4.2): quien corta el conjunto o la parte deja de tener el
+  rol; quien corta un miembro de la parte lo corta a él y conserva el rol. La parte
+  solo añade; no corta.
+- **Se lee la especificación de la otra máquina, no su configuración.** Cada máquina
+  se construye sola: el valor sale de resolver el `host.toml` del otro con sus
+  conjuntos, sin evaluar su NixOS. Un hueco que se lee de un rol no puede leerse a su
+  vez desde otro rol, así que no hay cadenas ni recursión.
+- **Los roles son de las máquinas.** Un usuario no toma roles; lo que alcanza bajo un
+  conjunto incluye las partes que su máquina tiene.
+- **Las mitades no ven los roles.** No hay una opción con quién tiene cada rol: lo
+  que una mitad necesita le llega por un hueco, como todo (§8).
+- Un rol es de una sola máquina salvo que diga `many = true`; entonces se lee como
+  lista (los clientes que un servidor deja entrar), y puede estar vacía.

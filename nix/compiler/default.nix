@@ -44,7 +44,8 @@ let
   # by one part only.
   files = [ ./common.nix ./catalog.nix ./conformance.nix ./spec.nix ./walk.nix ./resolve.nix ./load.nix ./modules.nix ./graph.nix ]
     ++ [ ./legacy.nix ]
-    ++ [ ./nixspec.nix ];
+    ++ [ ./nixspec.nix ]
+    ++ [ ./roles.nix ];
   parts = map (f: { inherit f; names = import f (args // { inherit self; }); }) files;
   self = lib.foldl' (acc: p: acc // p.names) { } parts;
   defined = builtins.concatMap (p: map (n: { inherit n; f = baseNameOf p.f; }) (builtins.attrNames p.names)) parts;

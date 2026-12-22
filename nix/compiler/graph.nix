@@ -5,7 +5,8 @@ let
   inherit (builtins) attrNames attrValues concatMap elem filter;
   inherit (self) files M fileKinds fileOf setFile format catalog conformanceReport checkSets
     nodesOf diagnose setData load toContract graph isLegacy legacyEntry
-    specSets specFilesOf nixDoc nixSpec;
+    specSets specFilesOf nixDoc nixSpec
+    roleSpec roleHolders;
 in
 {
   # The graph (SPEC §1.2): what the CLI reads. Keys and codes in English; names,
@@ -42,6 +43,7 @@ in
           deviations = d.detail.deviations;
           sets = toContract.sets k d.detail.tree;
           values = toContract.values d.detail.host;
+          roles = d.detail.roles.held;
           user_values = lib.mapAttrs (u: x: {
             inherit (x) files use off active deviations;
             spec_files = lib.mapAttrs (_: specFilesOf) src.users.${u};
@@ -58,6 +60,10 @@ in
       # The sets of both sources (TOML and Nix, nixspec.nix), merged.
       allSets = specSets.sets;
       cs = checkSets { inherit byName; setData = allSets; nodes = nodesOf catalog // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) allSets; };
+      # Roles (SPEC §2.7): each set's roles and what its slots read from them.
+      rs = roleSpec { inherit byName; setData = allSets; inherit (cs) nodes contains; };
+      fromOf = s: part: lib.foldl' lib.recursiveUpdate { } (map (e: { ${e.np}.${e.h} = { inherit (e) role; slot = if e.slot == null then null else e.slot.ref; }; })
+        (filter (e: e.set == s && e.part == part) rs.entries));
       # Who uses each set, and what each of them cuts below it (DESIGN §6). Only the
       # attacher's own cuts count: the set's own `off` (or a nested set's) is not theirs.
       ownCutsUnder = s: files: cuts: lib.unique (map (c: c.node) (filter (c: elem s c.via && elem c.by files) cuts));
@@ -115,7 +121,10 @@ in
         spec_files = specFilesOf specSets.origins.${s};
         inherit (r) use off values;
         used_by = usage.${s};
+        from = fromOf s null;
+        roles = lib.mapAttrs (r: x: { inherit (x) many description use values; from = fromOf s r; }) (rs.sets.${s}.roles or { });
       }) cs.checked;
+      roles = roleHolders catalog;
       hosts = perHost;
     };
 }

@@ -18,6 +18,8 @@
   "graph.invalid": "The configuration graph is not in the expected shape ({what}).",
   "graph.src.default": "default",
   "graph.src.set": "set {via} (attached in {file})",
+  "graph.src.role": "role {role} ({hosts}), its {slot}, from set {via} (attached in {file})",
+  "graph.src.role_name": "name",
   "graph.unknown_host": "No machine called {host} (there are: {hosts}).",
   "graph.unknown_primitive": "No primitive called {name} (there are: {names}).",
   "graph.unknown_slot": "{primitive} has no slot called {name} (it has: {names}).",

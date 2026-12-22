@@ -1,0 +1,8 @@
+users = []
+use = ["watch"]
+
+[take]
+watch = ["server", "viewer"]
+
+[beacon]
+port = 9000

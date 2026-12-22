@@ -65,8 +65,8 @@ was, and a cache that cannot be written does not fail the command. A viewer
   "namespace": "ariadne",
   "files": {"host": "hosts/{host}/host.toml", "user": "users/{user}/user.toml",
             "user@host": "users/{user}/on/{host}.toml", "set": "sets/{set}.toml"},
-  "frame_keys": {"host": ["users", "use", "off"], "user": ["use", "off"], "user@host": ["use", "off"],
-                 "set": ["use", "off", "description"]},
+  "frame_keys": {"host": ["users", "use", "off", "take"], "user": ["use", "off"], "user@host": ["use", "off"],
+                 "set": ["use", "off", "description", "roles", "from"]},
   "accepts": {"host": ["host"], "user": ["user"], "user@host": ["user", "user@host"],
               "set": ["host", "user", "user@host"]},
   "catalog": [{
@@ -80,7 +80,11 @@ was, and a cache that cannot be written does not fail the command. A viewer
   "sets": {"studio": {"path": "sets/studio.toml", "description": "…", "use": ["engine", "base"],
                       "off": [], "values": {"engine": {"extra": ["gimp"]}},
                       "used_by": [{"host": "desktop", "user": null, "cuts": ["tui/aliases"]}],
-                      "spec_files": {"toml": "sets/studio.toml", "nix": null}}},
+                      "spec_files": {"toml": "sets/studio.toml", "nix": null},
+                      "from": {"viewer": {"port": {"role": "server", "slot": "beacon.port"}}},
+                      "roles": {"server": {"many": false, "description": "…", "use": ["beacon"],
+                                           "values": {}, "from": {}}}}},
+  "roles": {"studio": {"server": ["desktop"]}},
   "hosts": {"desktop": {
     "ok": true, "file": "hosts/desktop/host.toml",
     "spec_files": {"toml": "hosts/desktop/host.toml", "nix": "hosts.desktop"},
@@ -93,6 +97,7 @@ was, and a cache that cannot be written does not fail the command. A viewer
     "deviations": [{"ref": "engine.x", "value": 2, "set": "studio", "set_value": 1, "file": "hosts/desktop/host.toml"}],
     "sets": [{"name": "studio", "via": ["studio"], "attached_in": "hosts/desktop/host.toml"}],
     "values": {"engine": {}},
+    "roles": [{"set": "studio", "role": "server"}],
     "user_values": {"alice": {"files": {"user": "…", "user@host": "…"}, "use": [], "off": [],
                               "spec_files": {"user": {"toml": "…", "nix": "users.alice"},
                                              "user@host": {"toml": null, "nix": null}},
@@ -125,7 +130,8 @@ was, and a cache that cannot be written does not fail the command. A viewer
   host's, the user's, `on/<host>.toml` or a set's). `off_by_file`: a user's own
   `off`, per file (`off` is both together); `use_by_file` the same for `use`. `own_sets`: the sets the
 user brings through their own `use`, even when the host brings them too.
-  `deviations`: values the own file decides against its sets. `used_by`: who
+  `deviations`: values the own file decides against its sets. A role's part (§2.7)
+  appears in `tree` as node `<set>/<role>` with `kind: "role"`, never in `sets`. `used_by`: who
   uses a set (a host, or a user whose `own_sets` has it) and what each of them cuts below it.
 - `kind` ∈ `fact | policy | package | program | service | setting | legacy` (owned:
   `fragment | effect`). A `legacy` entry (§2.2) has no slots and no owned nodes, and
@@ -139,15 +145,23 @@ user brings through their own `use`, even when the host brings them too.
   `{"kind": "default"}`, `{"kind": "file", "path"}`, `{"kind": "nix", "path",
   "line", "attr"}` (the value is written in the Nix spec, §2.6: `attr` is its
   attribute, `hosts.desktop.engine.x`, and `path`/`line` where it is written, either
-  of them null when unknown) or `{"kind": "set", "path", "set", "via",
-  "attached_in"}`; a set's value written in Nix also has `attr` and `line`, and its
-  `path` is the `.nix` file.
+  of them null when unknown), `{"kind": "set", "path", "set", "via",
+  "attached_in"}` (with `"role"` when the value is in a role's part) or, for a value
+  read from a role (§2.7), `{"kind": "role", "path", "set", "role", "hosts", "slot",
+  "via", "attached_in"}`: `hosts` are the holders it was read from (one, or every
+  holder of a `many` role), `slot` the `<primitive>.<slot>` read, or null for their
+  names; `path` is the set file that says to read it. A set's value (a part's value,
+  a read) written only in Nix also has `attr` and `line`, and its `path` is the `.nix` file.
 - Where the spec comes from (§2.6): `sources` lists the ones in use (`toml`, `nix`).
   `spec_files` (per host, per user's file, per set) gives, for each source, the TOML
   file that exists (else null) and the Nix attribute that defines it (else null).
   `nix_spec` holds, by the TOML path of each file, what the Nix spec gives it (only
   what passes its checks): `attr`, `path`, `line`, `use`, `off`, `values` (and
   `users` for a host); `{}` without a Nix spec.
+- `roles` (top level): who holds each role of each set, over every host with a host
+  file or a Nix entry (not only the ones the graph was asked for). Per host, `roles`: the roles it
+  holds. Per set, `roles`: its declared roles (`many`, `description`, `use`, `values`,
+  `from`), and `from`: what its common part reads, `{primitive: {slot: {role, slot}}}`.
 - `suggestions[].code` ∈ `drop_member` (everyone who uses the set cuts that
   node in their own file — a cut made by the set itself or by a set inside it does
   not count, and a node the set already cuts is never suggested) | `unused_set`. `conformance` is null unless the flake asks for it (§2.3); `files` =
@@ -155,7 +169,7 @@ user brings through their own `use`, even when the host brings them too.
   counts legacy nodes and `legacy_debt` adds up their debt.
 - `errors[].code` ∈ `scope | unknown | shape | type | missing | catalog |
   visibility | hosting | requirement | conflict | cycle | dependency |
-  conformance | legacy_shape | legacy_host | source_conflict`; `message` is the compiler's own text, in the language the flake
+  conformance | legacy_shape | legacy_host | source_conflict | role_missing | role_ambiguous | role_chain`; `message` is the compiler's own text, in the language the flake
   chose (§2.4). A host with errors does not build.
 
 ### 1.3 Views
@@ -278,7 +292,9 @@ c = ariadne.lib.compiler {
 ```
 
 Also exported, for tests and tools: `catalog`, `declare`, `load`, `diagnose`
-(pure, never throws), `resolve` (throws every error at once), `validateCatalog`,
+(pure, never throws; its optional `spec` is the Nix spec, §2.6, and its optional
+`others = { <host> = <host spec>; }` is every host for roles, §2.7, by default read
+from `root` and the Nix spec), `resolve` (throws every error at once), `validateCatalog`,
 `wrap`, `nixosModule`, `homeModule`, `debtOf`, `legacyDebtOf`.
 
 ### 2.2 Declarations and files
@@ -320,17 +336,17 @@ system half per host, the home half per user).
 A primitive's system half is switched per host and its home half per user (the
 graph's `level` is `host` when it has a system half). An owned node with a
 system half needs an origin switched per host. A name may not
-be `users`, `use`, `off`, `description`, `host` or `on`, nor contain `/`; a set
+be `users`, `use`, `off`, `description`, `host`, `on`, `take`, `roles` or `from`, nor contain `/`; a set
 may not be called like a primitive.
 
 Spec files, under `root`:
 
 | File | Frame keys | Slot scopes it may write | Level |
 |---|---|---|---|
-| `hosts/{host}/host.toml` | `users` (required), `use`, `off` | host | 2 |
+| `hosts/{host}/host.toml` | `users` (required), `use`, `off`, `take` | host | 2 |
 | `users/{user}/user.toml` | `use`, `off` | user | 2 |
 | `users/{user}/on/{host}.toml` | `use`, `off` | user, user@host | 3 |
-| `sets/{set}.toml` | `use`, `off`, `description` | all | 1 |
+| `sets/{set}.toml` | `use`, `off`, `description`, `roles`, `from` | all | 1 |
 
 Every other key is a `[primitive]` table of slot values.
 
@@ -460,3 +476,64 @@ unchanged:
   (`builtins.unsafeGetAttrPos`), relative to `root`.
 - Slots stay read-only options: a value written in Nix goes through the compiler like
   any other, there is no `mkForce` door. The TOML stays the layer tools write (§1.4).
+
+### 2.7 Roles between machines
+
+Some values are about another machine: where the server of a group is, which hosts
+may use it. A set declares **roles**; a host **takes** one; a slot **reads** its value
+from whoever holds a role of the same set. Moving the server is one line.
+
+```toml
+# sets/watch.toml
+use = ["viewer"]                       # the common part: every host that uses the set
+
+[from.viewer]                          # what the common part reads from the roles
+server = { role = "server" }                          # the holder's name
+port = { role = "server", slot = "beacon.port" }      # one of its host-scope slots
+
+[roles.server]                         # the part of a role: added for its holders
+description = "Runs the beacon."
+use = ["beacon"]
+
+[roles.server.from.beacon]
+viewers = { role = "viewer" }          # a `many` role reads as a list
+
+[roles.viewer]
+many = true                            # any number of hosts, none included
+
+# hosts/laptop/host.toml
+[take]
+watch = "server"                       # or a list: ["server", "viewer"]
+```
+
+- **The part is a node below its set**, `<set>/<role>`, which the set leads to only
+  for a host that takes that role. A part has `description`, `many`, `use`, values and
+  `from`; it only adds (no `off`), and it is reached with `take`, never with `use`.
+- **Holding** a role: the host takes it *and* its own tree reaches the part. Cuts work
+  by path as everywhere: cutting the set or the part drops the role (and the `take`
+  warns); cutting a member of the part (`off = ["beacon"]`) keeps the role, and
+  readers still read its slots.
+- **Values.** Part values and values read from roles are set layers (level 1). A part
+  is nearer than its set (its values beat the common part); a set that contains the
+  set contains its parts too. The own file still decides, as a deviation. A read is
+  `{ role; slot? }`: without `slot`, the holder's name; with it, the holder's
+  resolved value of that host-scope slot (its own file decides it). A single role
+  gives one value, a `many` role the list of its holders' (sorted by host name).
+- **Soundness.** A read comes from the other host's spec, resolved on its own (its
+  `diagnose`, without its users), never from its NixOS configuration: building one
+  host evaluates no other system. A slot that a `from` writes cannot be read by
+  another `from` (`role_chain`), so a read never waits on a read.
+- **Users** do not take roles (`take` in a user file is an unknown table). What a user
+  reaches below a set includes the parts the host holds; a host-scope read is resolved
+  for the host, a user-scope slot can read a role too, per user.
+- **Errors.** `role_missing`: a single role that a slot reads, where its primitive is
+  on, held by no host (in the set file). `role_ambiguous`: a single role held by
+  several hosts, reported to every reader and every holder. `role_chain`: above.
+  Shapes, unknown roles or sets, a read of a slot that is not host-scope, a value and
+  a `from` for the same slot of one part, and a read of the wrong type use `shape`,
+  `unknown`, `scope` and `type`; a part that uses its own set is a `cycle`.
+- **In Nix** (§2.6). `take`, `roles` and `from` may be written in the Nix spec too
+  (`hosts.<H>.take`, `sets.<S>.roles.<r>`, `sets.<S>.from.<p>.<s>`). They join the
+  TOML side key by key (a set in `take`, a role, a slot in `from`); the same key with
+  different values on both sides is `source_conflict`. A host that exists only in the
+  Nix spec holds roles like any other, and its holders are seen by every host.

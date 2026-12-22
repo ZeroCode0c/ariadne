@@ -103,6 +103,9 @@ def validate(doc) -> None:
 def nodes(doc) -> dict:
     """Every node name → (kind, level): sets, primitives and the nodes they own."""
     out = {name: ("set", None) for name in doc["sets"]}
+    for name, st in doc["sets"].items():
+        for role in st.get("roles", {}):
+            out[f"{name}/{role}"] = ("role", None)  # a role's part: cut it, never use it
     for p in doc["catalog"]:
         out[p["name"]] = (p.get("kind"), p.get("level"))
         for o in p.get("owns", []):
@@ -133,6 +136,9 @@ def source_text(src: dict) -> str:
     if kind == "nix":
         return t("graph.src.nix", attr=src.get("attr", "?"), file=_nix_where(src))
     via = " → ".join(src.get("via") or [src.get("set", "?")])
+    if kind == "role":
+        return t("graph.src.role", role=src.get("role", "?"), slot=src.get("slot") or t("graph.src.role_name"),
+                 hosts=", ".join(src.get("hosts") or []) or "-", via=via, file=src.get("attached_in", "?"))
     if src.get("attr"):
         return t("graph.src.set_nix", via=via, file=src.get("attached_in", "?"), attr=src["attr"], where=_nix_where(src))
     return t("graph.src.set", via=via, file=src.get("attached_in", "?"))

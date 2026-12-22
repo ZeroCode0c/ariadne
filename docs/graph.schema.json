@@ -1129,6 +1129,13 @@
             "$ref": "#/$defs/roleRef"
           }
         },
+        "take": {
+          "description": "What the host's spec takes, as written (TOML and Nix): set → its roles (a string is one role). A take not in `roles` is one the host does not hold.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/names"
+          }
+        },
         "user_values": {
           "type": "object",
           "additionalProperties": {
@@ -1291,6 +1298,17 @@
         },
         "users": {
           "$ref": "#/$defs/names"
+        },
+        "take": {
+          "description": "A host's take as the Nix spec gives it.",
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/names"
+          }
+        },
+        "description": {
+          "description": "A set's description as the Nix spec gives it.",
+          "type": "string"
         }
       },
       "required": [

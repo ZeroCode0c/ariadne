@@ -137,6 +137,11 @@
     "nix": null,
     "toml": "hosts/desktop/host.toml"
    },
+   "take": {
+    "watch": [
+     "viewer"
+    ]
+   },
    "tree": [
     {
      "file": "hosts/desktop/host.toml",
@@ -292,6 +297,12 @@
    "spec_files": {
     "nix": null,
     "toml": "hosts/laptop/host.toml"
+   },
+   "take": {
+    "watch": [
+     "server",
+     "viewer"
+    ]
    },
    "tree": [
     {
@@ -496,6 +507,7 @@
     "nix": null,
     "toml": "hosts/media-box/host.toml"
    },
+   "take": {},
    "tree": [
     {
      "file": "hosts/media-box/host.toml",
@@ -637,6 +649,11 @@
    "spec_files": {
     "nix": "hosts.nas",
     "toml": null
+   },
+   "take": {
+    "party": [
+     "server"
+    ]
    },
    "tree": [
     {
@@ -837,6 +854,11 @@
     "nix": "hosts.tv",
     "toml": null
    },
+   "take": {
+    "party": [
+     "viewer"
+    ]
+   },
    "tree": [
     {
      "file": "hosts/tv/host.toml",
@@ -971,6 +993,11 @@
    "line": 4,
    "off": [],
    "path": "spec.nix",
+   "take": {
+    "party": [
+     "server"
+    ]
+   },
    "use": [
     "party"
    ],
@@ -988,6 +1015,11 @@
    "line": 5,
    "off": [],
    "path": "spec.nix",
+   "take": {
+    "party": [
+     "viewer"
+    ]
+   },
    "use": [
     "party"
    ],
@@ -996,6 +1028,7 @@
   },
   "sets/party.toml": {
    "attr": "sets.party",
+   "description": "Watch together, from Nix.",
    "line": 6,
    "off": [],
    "path": "spec.nix",

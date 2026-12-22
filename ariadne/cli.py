@@ -32,9 +32,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def commands_doc(sub) -> dict:
     """What `ariadne commands --json` prints (SPEC §1.8): every subcommand, in the order
-    they are registered, so a front end (nixctl) delegates them without a list of its own."""
+    they are registered, so a front end (nixctl) delegates them without a list of its own,
+    and the edit ops `spec` takes (`spec_ops`), so it can tell what this version edits."""
     p = paths(create=False)
-    return {"schema": SCHEMA, "version": __version__, "commands": list(sub.choices),
+    return {"schema": SCHEMA, "version": __version__, "commands": list(sub.choices), "spec_ops": list(ops.OP_ARGS),
             "cache": {"graph": str(p.cache_dir / "graph.json"), "rev": str(p.cache_dir / "rev" / str(SCHEMA))}}
 
 

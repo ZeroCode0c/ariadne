@@ -19,7 +19,7 @@ from . import ops, tomledit
 from .core import SCHEMA, AriadneError, emit, load_config, t
 
 # Top-level keys that are not primitive tables (SPEC §2.2: frame keys and reserved names).
-FRAME = ("users", "use", "off", "description", "host", "on", "take", "roles", "from")
+FRAME = ops.RESERVED
 LIST_OPS = {ops.USE_KEY: ("attach", "detach"), ops.OFF_KEY: ("off", "on")}
 
 # Why a file's change is not (exactly) its ops. In the order a reader checks them.
@@ -63,20 +63,51 @@ def _edit_list(old: list, new: list) -> tuple[list, list] | None:
 
 
 def _norm(data: dict) -> dict:
-    return {k: v for k, v in data.items() if not (isinstance(v, dict) and not v)}
+    """The data as the compiler reads it: an empty table is no table, and a `[take]`
+    entry is the set of its roles, whether written as a string or a list, in any order."""
+    out = {k: v for k, v in data.items() if not (isinstance(v, dict) and not v)}
+    take = out.get(ops.TAKE_KEY)
+    if isinstance(take, dict):  # roles are a set: neither their shape nor their order counts
+        out[ops.TAKE_KEY] = {s: (sorted(set(r)) if (r := ops.roles_of(v)) is not None else v) for s, v in take.items()}
+    return out
 
 
-def _infer_ops(target: str, old: dict, new: dict) -> tuple[list[dict], list[tuple[str, dict]]]:
+def _infer_ops(target: str, old: dict, new: dict, *, created: bool = False) -> tuple[list[dict], list[tuple[str, dict]]]:
     """The ops from data `old` to data `new`, and the reasons (code, params) for every
-    part of the difference they cannot express, in file order."""
+    part of the difference they cannot express, in file order. `created`: the file did
+    not exist before (a new set file starts with `new-set`)."""
     out, why = [], []
+    kind = target.split(":", 1)[0]
+    D = ops.DESCRIPTION_KEY
+    framed = (ops.USE_KEY, ops.OFF_KEY) + ((D,) if kind == "set" else ())  # top-level keys ops write
+    tabled = (ops.TAKE_KEY,) if kind == "host" else ()  # frame tables ops write
 
     def op(name, *args):
         out.append(ops.canonical(name, target, list(args)))
 
-    # 1. the frame: `use` and `off`, then every other frame key
-    order = list(new)  # `use` and `off` in the order the new file has them (a new key lands last)
-    for k in sorted((ops.USE_KEY, ops.OFF_KEY), key=lambda k: order.index(k) if k in order else len(order)):
+    # 0. a new set file: new-set, with its description when that is the file's first key
+    described = False
+    if kind == "set" and created:
+        desc = new.get(D)
+        if isinstance(desc, str) and desc and next(iter(new), None) == D:
+            op("new-set", desc)
+            described = True
+        else:
+            op("new-set")
+    # 1. the frame: `use`, `off` (and a set's `description`), then every other frame key
+    order = list(new)  # in the order the new file has them (a new key lands last)
+    for k in sorted(framed, key=lambda k: order.index(k) if k in order else len(order)):
+        if k == D:
+            a, b = old.get(D), new.get(D)
+            if described or _same(a, b):
+                continue
+            if b is None or isinstance(b, str):
+                if b == "":
+                    why.append((DATA, {}))  # an empty TEXT removes the key
+                op("describe", b or "")
+            else:
+                why.append((SHAPE, {"ref": D}))
+            continue
         a, b = old.get(k, []), new.get(k, [])
         if _same(a, b):
             continue
@@ -96,7 +127,7 @@ def _infer_ops(target: str, old: dict, new: dict) -> tuple[list[dict], list[tupl
             op(dropping, x)
     keys = list(new) + [k for k in old if k not in new]
     for k in keys:
-        if k in (ops.USE_KEY, ops.OFF_KEY) or _same(old.get(k), new.get(k)):
+        if k in framed or k in tabled or _same(old.get(k), new.get(k)):
             continue
         if k in FRAME:
             why.append((FRAME_KEY, {"ref": k}))
@@ -107,6 +138,25 @@ def _infer_ops(target: str, old: dict, new: dict) -> tuple[list[dict], list[tupl
     gone = [k for k in old if k not in new]
     for prim in gone + list(new):
         a, b = old.get(prim, {}), new.get(prim, {})
+        if prim in tabled:  # a host's [take]: take each role gained, then untake each lost
+            if not isinstance(a, dict) or not isinstance(b, dict):
+                why.append((SHAPE, {"ref": prim}))
+                continue
+            for set_ in list(b) + [x for x in a if x not in b]:
+                ra, rb = ops.roles_of(a.get(set_)), ops.roles_of(b.get(set_))
+                ref = f"{prim}.{set_}"
+                if _same(a.get(set_), b.get(set_)) or ra == rb:
+                    continue  # the same roles (another shape is only `format`)
+                if ra is None or rb is None or not tomledit.BARE_KEY.match(set_) or not all(rb):
+                    why.append((SHAPE, {"ref": ref}))
+                    continue
+                # Roles are a set to the compiler: what is gained and lost, whatever the
+                # order (another order is only `format`).
+                for role in dict.fromkeys(r for r in rb if r not in ra):
+                    op("take", set_, role)
+                for role in dict.fromkeys(r for r in ra if r not in rb):
+                    op("untake", set_, role)
+            continue
         if prim in FRAME or not isinstance(a, dict) or not isinstance(b, dict) or not tomledit.BARE_KEY.match(prim):
             continue
         unsets = []
@@ -149,9 +199,11 @@ def infer_file(path: str, before: bytes | None, after: bytes | None) -> dict:
     doc = {"file": path, "ops": [], "exact": False, "reason": None}
     if before == after:
         return {**doc, "exact": True}
-    if after is None:
-        return {**doc, "reason": _reason(DELETED, path=path)}
     target = ops.target_of(path)
+    if after is None:
+        if target is not None and target.startswith("set:"):  # a set file gone: rm-set, exactly
+            return {**doc, "ops": [ops.canonical("rm-set", target, [])], "exact": True}
+        return {**doc, "reason": _reason(DELETED, path=path)}
     if target is None:
         return {**doc, "reason": _reason(NO_TARGET, path=path)}
     try:
@@ -159,7 +211,7 @@ def infer_file(path: str, before: bytes | None, after: bytes | None) -> dict:
         old, new = (tomllib.loads(x or "") for x in texts)
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as e:
         return {**doc, "reason": _reason(BAD_FILE, path=path, error=str(e))}
-    found, why = _infer_ops(target, old, new)
+    found, why = _infer_ops(target, old, new, created=before is None)
     doc["ops"] = found
     if why:
         code, params = why[0]

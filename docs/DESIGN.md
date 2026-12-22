@@ -330,6 +330,30 @@ Atlas operations and what they do to the files:
 | Remove a node from the ecosystem for everyone | removes it from the set (or cuts it inside the set) |
 | Change a value on a machine | writes the slot in `host.toml` (recorded as a deviation) |
 | Group machines | creates a role set and connects it to each one |
+| Create a collection (an ecosystem, a role set, an empty one to fill) | `new-set`: creates `sets/<S>.toml`, with its description if given |
+| Describe it | `describe`: writes `description` in the set |
+| Put a collection inside another, or a primitive in it | `attach` on the set: adds it to the set's `use` |
+| Delete a collection | `rm-set`: deletes the file, only once nothing uses, cuts or takes it |
+| Give a machine a role of a set | `take`: adds the role to `[take]` in `host.toml` |
+| Release it | `untake`: removes it from `[take]` |
+
+Every row is one op, and none is a bundle of others: the atlas can offer any edge on
+its own. Creating, wiring and deleting several at once is a batch of them (§14). Two
+of them refuse instead of guessing:
+
+- **Deleting a set that is still used is refused**, with the list of files that use,
+  cut or take it, rather than cleaning them up. Each of those is a decision of
+  another file's owner (a machine that cuts a piece of the set, a user who brings
+  it); dropping them silently would be the change nobody saw (§15). The front end
+  can offer the edits that free the set, and one batch can make them and delete it.
+- **Taking a role the machine cannot hold is refused.** A machine holds a role only
+  if it takes it and its tree reaches the role's part (§13); a take it does not reach
+  is only a warning for the compiler, so `spec` says it before writing: attach the
+  set first (in the same batch, if wanted).
+
+Names follow the compiler's rule and nothing stricter: a set may not be called like a
+primitive (nodes share one namespace, §4), but may share a name with a machine or a
+user, which are not nodes.
 
 ## 8. The compiler: so that memory is not needed
 
@@ -574,6 +598,18 @@ trailers.
   new lines (§1.5 of SPEC), so two independent insertions in one file land in the
   order they ran. That is promised as equal data, not equal text, because the order
   in which two people added things to a list carries no meaning to keep.
+- **A set's existence is a key too.** Creating and deleting a set (`new-set`,
+  `rm-set`) are ops on the file itself: they clash with any other edit of that file,
+  and deleting clashes with any edit elsewhere that names the set, since one of the
+  two is refused in one of the orders. Creating a set and attaching it somewhere are
+  independent for the files, but the attach **needs** the set; replaying holds back
+  an op whose set a held-back creation would have made, instead of letting it fail
+  as a missing node. Taking and releasing a role are items of a list, like attaching.
+- **The vocabulary grows without a new version.** The set and role ops joined the
+  first eight ops under `v: 1`, because nothing that existed changed meaning: an
+  older reader does not know them and calls such a commit manual, which only means
+  it carries the diff instead of the ops. A version is spent on a change of meaning,
+  never on a new word.
 - **Rebase the ops, not the text.** When a machine's edits meet what arrived,
   `spec replay --onto REV` applies its ops one by one to REV's files instead of
   merging lines. An op whose effect is already there is done; one that clashes with

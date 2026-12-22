@@ -42,6 +42,7 @@ parallel never picks the same name or edits the same lines.
 | `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
 | `tests/test_ops_infer.py` | `ops infer`: properties over random op sequences (exact means byte-identical replay), the reasons a change is not exact, and Git (working tree, `--staged`, untracked, intent-to-add, deletions, the round trip with `ops REV`) |
 | `tests/test_replay.py` | `spec replay`: properties of `classify` on texts, preconditions from the fixture graph, the CLI on a throwaway repository (fake loader, fake `nix` for the reference lock) | — |
+| `tests/test_set_ops.py` | the set and role ops (`new-set`, `rm-set`, `describe`, `take`, `untake`): the file step, existence along a sequence, the commutation rows and `needs`, properties over sequences mixing every op, `spec` and `spec batch` on the fixture repos (`repo`, `repo-roles`), `--base` with a deleted file, `ops infer` round trips, replay with the dependency on `new-set`, the scope warning for `untake` | — |
 
 ## 2. Rules for changes
 
@@ -103,8 +104,10 @@ parallel never picks the same name or edits the same lines.
 
 ## 4. Ops and what builds on them
 
-`ariadne/ops.py` owns the op vocabulary (`OP_ARGS`, `USE_KEY`, `OFF_KEY`,
-`parse_target`) and the file step of every edit (`apply`); `graph.py` imports them
+`ariadne/ops.py` owns the op vocabulary (`OP_ARGS` with `OPTIONAL`, `arity`,
+`arg_list`/`named_args`; `TARGET_KINDS`, `FILE_OPS`, `RESERVED`; `USE_KEY`, `OFF_KEY`,
+`DESCRIPTION_KEY`, `TAKE_KEY`, `parse_target`) and the file step of every edit
+(`apply`); `graph.py` imports them
 (and re-exports the names) and `plan_edit` keeps only the graph's checks (names,
 scopes, the Nix spec, `owned_in_use`, the noop messages) before calling `ops.apply`.
 So `spec`, `spec batch` and replaying commits edit a file with one implementation;
@@ -119,10 +122,29 @@ The API, for callers in this repository:
 | `dumps(op)`, `trailer(op)`, `TRAILER`, `VERSION` | its compact JSON and trailer line |
 | `target_file(target)`, `key(op)`, `FILES`, `SPEC_FILE` | its file and key |
 | `target_of(path)` | the inverse of `target_file` (None: no target has that file) |
-| `apply(text, op)` → `(text, "applied" \| "already")` | one op on one file's text (`None`: absent); `OpError` `ops_bad_file` / `ops_not_a_list` / `ops_cannot_edit` |
+| `apply(text, op)` → `(text, "applied" \| "already")` | one op on one file's text (`None`: absent; the result is `None` only after `rm-set`); `OpError` `ops_bad_file` / `ops_not_a_list` / `ops_cannot_edit` / `ops_set_exists` |
+| `settle(op, text, sure)` → `(text, sure)` | whether a file exists after an op along a sequence (an empty file `new-set` made stays, one only written into goes when it ends empty); `apply_all`, `graph.FileState` and `replay.classify` all use it |
 | `apply_all(texts, ops)` → `(texts, statuses)` | in order over `{path: text \| None}`; `ReplayError` (`index`) |
 | `commutes(a, b)` | `independent` / `same` / `clash` |
+| `needs(a, b)`, `named_set(op)`, `set_of(op)` | `a` needs `b`'s `new-set` (it names the set or edits its file); the set an op names; the set an op's target is |
+| `roles_of(value)`, `take_value(roles)` | a `[take]` entry as a list of roles; the one shape `take` writes |
 | `commit_entry(repo, prefix, sha)`, `log(repo, rev)` | the Git side of `ariadne ops` |
+
+**The set and role ops** (`new-set`, `rm-set`, `describe`, `take`, `untake`, SPEC §1.4)
+need the state a batch has reached, not only the graph: `graph.FileState` keeps it
+(texts, and which files exist by `ops.settle`) for `plan_batch_status` and
+`replay.classify`, and `plan_edit` reads it through `texts` (`None`: absent). The
+graph-side helpers in `graph.py`: `set_exists`, `known_nodes` (the node table with sets
+made or removed earlier), `set_users` (what `rm-set` refuses on, scanning every spec
+file on disk plus `nix_spec` and the sets' role parts), `reaches_role` (for `take`: the
+reachability model of `scope_heuristic.py` over the graph with the batch's files
+overlaid), `check_set_name`. `reaches_role` is the one place where that model
+**refuses** an edit rather than only proposing one (the compiler only warns for a take
+it does not reach), so a drift from `walk.nix` there costs a wrong refusal: keep
+`tests/test_scope.py::test_the_heuristic_reproduces_the_fixture_trees` and the
+`take` cases of `tests/test_set_ops.py` in step with the compiler. A deleted file is
+an edit whose `new` is `None`; `_write_files` unlinks it (the index is left alone) and
+`_restore` writes it back.
 
 **`ops infer` (built, `ariadne/infer.py`, SPEC §1.6).** It only builds ops and judges
 them with `ops.apply_all`: a change to `apply` or to `tomledit` changes which files are
@@ -159,9 +181,9 @@ success and after a failing evaluation).
 
 ## 6. Commands and front ends
 
-`ariadne commands` (SPEC §1.8) reads the parser's subcommands (`cli.build_parser`), so a
-new subcommand is listed, and therefore delegated by nixctl, as soon as it is
-registered there: that makes it part of the contract, and it needs its SPEC section
+`ariadne commands` (SPEC §1.8) reads the parser's subcommands (`cli.build_parser`), and
+`spec_ops` from `ops.OP_ARGS`, so a new subcommand or edit op is listed, and therefore
+delegated by nixctl and offered by a viewer, as soon as it is registered there: that makes it part of the contract, and it needs its SPEC section
 before it ships. Renaming or removing one is a new `schema`. The `cache` paths come from
 `core.paths`; a new cache under `cache_dir` that watchers or front ends should know
 about is added to `cache` (adding a key is compatible).

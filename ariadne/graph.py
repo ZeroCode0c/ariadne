@@ -533,15 +533,194 @@ def _same(a, b) -> bool:
     return key(a) == key(b)
 
 
+# --- sets and roles as the edits of a batch leave them -------------------------------
+
+SET_NAME_BAD = re.compile(r"[/\\\x00-\x1f\x7f]")  # not in a set's name: a path, a control character
+
+
+def _nix_set(doc, name: str) -> bool:
+    """Does the Nix spec define (part of) set `name`?"""
+    st = doc["sets"].get(name) or {}
+    return bool((st.get("spec_files") or {}).get("nix")) or f"sets/{name}.toml" in (doc.get("nix_spec") or {})
+
+
+def set_exists(doc, name: str, texts: dict | None = None) -> bool:
+    """Is `name` a set, on the files as the edits before this one left them (`texts`,
+    path → text or None)? The graph's sets, plus a set file an earlier edit created,
+    minus one an earlier edit removed (unless the Nix spec defines it too)."""
+    try:
+        path = ops_.target_file(f"set:{name}")
+    except ops_.OpError:
+        return False
+    if texts is not None and path in texts:
+        return texts[path] is not None or _nix_set(doc, name)
+    return name in doc["sets"]
+
+
+def known_nodes(doc, texts: dict | None = None) -> dict:
+    """nodes(doc) on the files as the edits before this one left them: a set created by an
+    earlier edit is a node, one removed (with its roles' parts) is not."""
+    known = nodes(doc)
+    for path, text in (texts or {}).items():
+        target = ops_.target_of(path)
+        if not target or not target.startswith("set:"):
+            continue
+        name = target[len("set:"):]
+        if set_exists(doc, name, texts):
+            known.setdefault(name, ("set", None))
+        elif known.get(name, ("",))[0] == "set":
+            known.pop(name)
+            for role in (doc["sets"].get(name) or {}).get("roles") or {}:
+                known.pop(f"{name}/{role}", None)
+    return known
+
+
+def _spec_texts(repo: Path, texts: dict | None) -> dict:
+    """Every spec file (SPEC §1.6 Files) on disk under `repo`, as the edits so far leave
+    it: path → text (absent ones left out; unreadable ones too)."""
+    paths = set()
+    for pattern in ("hosts/*/host.toml", "users/*/user.toml", "users/*/on/*.toml", "sets/*.toml"):
+        paths |= {f.relative_to(repo).as_posix() for f in repo.glob(pattern) if f.is_file()}
+    paths |= set(texts or {})
+    out = {}
+    for path in sorted(paths):
+        if not ops_.SPEC_FILE.match(path):
+            continue
+        if texts is not None and path in texts:
+            text = texts[path]
+        else:
+            data = _read(repo / path)
+            try:
+                text = None if data is None else _text(data)
+            except UnicodeDecodeError:
+                text = None
+        if text is not None:
+            out[path] = text
+    return out
+
+
+def _names(v) -> list:
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def set_users(doc, name: str, *, repo: Path, texts: dict | None = None) -> list[dict]:
+    """Who still uses set `name` (SPEC §1.4, `rm-set`): [{"file", "key", "name"} (+
+    "attr" from the Nix spec)] for every spec file but its own that uses it, cuts it or
+    one of its parts, or takes one of its roles, in TOML on disk (as the edits so far
+    leave it) or in the Nix spec. Sorted by file and key."""
+    own = f"sets/{name}.toml"
+    found = {}
+
+    def hit(file, key, what, attr=None):
+        entry = {"file": file, "key": key, "name": what}
+        if attr:
+            entry["attr"] = attr
+        found.setdefault((file, key, what), entry)
+
+    def scan(file, data, attr=None):
+        kind = (ops_.target_of(file) or ":").split(":", 1)[0]
+        for n in _names(data.get(USE_KEY)):
+            if n == name:
+                hit(file, USE_KEY, n, attr)
+        for n in _names(data.get(OFF_KEY)):
+            if n == name or n.startswith(name + "/"):
+                hit(file, OFF_KEY, n, attr)
+        take = data.get(ops_.TAKE_KEY)
+        if kind == "host" and isinstance(take, dict) and name in take:
+            hit(file, ops_.TAKE_KEY, name, attr)
+        roles = data.get("roles")
+        if kind == "set" and isinstance(roles, dict):
+            for role, part in roles.items():
+                if isinstance(part, dict) and name in _names(part.get(USE_KEY)):
+                    hit(file, f"roles.{role}.use", name, attr)
+
+    for path, text in _spec_texts(repo, texts).items():
+        if path == own:
+            continue
+        try:
+            scan(path, tomllib.loads(text))
+        except tomllib.TOMLDecodeError:
+            continue  # a broken file is an error of its own; the evaluation reports it
+    for path, entry in (doc.get("nix_spec") or {}).items():
+        if path != own and isinstance(entry, dict):
+            target = ops_.target_of(path)
+            if target and target.startswith("set:") and not set_exists(doc, target[4:], texts):
+                continue
+            scan(path, {USE_KEY: entry.get("use"), OFF_KEY: entry.get("off"), ops_.TAKE_KEY: entry.get("take")},
+                 entry.get("attr"))
+    for other, st in doc["sets"].items():  # role parts as the graph merged them (no op edits them)
+        if other == name or not set_exists(doc, other, texts):
+            continue
+        for role, part in (st.get("roles") or {}).items():
+            if name in _names(part.get("use")):
+                hit(st.get("path") or f"sets/{other}.toml", f"roles.{role}.use", name)
+    return sorted(found.values(), key=lambda e: (e["file"], e["key"], e["name"]))
+
+
+def _merged(path: str, data: dict, nix: dict, key: str) -> list:
+    """A file's own list `key` joined with what the Nix spec gives the same file."""
+    own = _names(data.get(key))
+    return own + [n for n in _names((nix.get(path) or {}).get(key)) if n not in own]
+
+
+def reaches_role(doc, host: str, set_name: str, role: str, texts: dict | None = None) -> bool:
+    """Would `host` hold `set_name`/`role` if it took it: does its tree, on the files as
+    the edits so far leave them, reach the set without cutting the role's part? The
+    Python model of reachability (scope_heuristic.py, after walk.nix and roleSets), for
+    `take` (SPEC §1.4): the compiler only warns for a take its tree does not reach."""
+    from . import scope_heuristic
+    w = scope_heuristic.world(doc)
+    nix = doc.get("nix_spec") or {}
+    for path, text in (texts or {}).items():
+        target = ops_.target_of(path)
+        if not target:
+            continue
+        kind, _, name = target.partition(":")
+        try:
+            data = {} if text is None else tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            continue
+        if kind == "set":
+            if not set_exists(doc, name, texts):
+                w["sets"].pop(name, None)
+                for part in [k for k, v in w["parts"].items() if v["set"] == name]:
+                    w["parts"].pop(part)
+            else:
+                w["sets"][name] = {"use": _merged(path, data, nix, USE_KEY), "off": _merged(path, data, nix, OFF_KEY)}
+        elif kind == "host" and name in w["hosts"]:
+            w["hosts"][name]["use"] = _merged(path, data, nix, USE_KEY)
+            w["hosts"][name]["off"] = _merged(path, data, nix, OFF_KEY)
+    h = w["hosts"].get(host)
+    if h is None:
+        return True  # not a host the graph has: nothing to judge by (target_path refuses it anyway)
+    h["take"] = set(h["take"]) | {(set_name, role)}
+    return f"{set_name}/{role}" in scope_heuristic.reach(w, host, h["use"], h["off"])
+
+
+def check_set_name(doc, name: str) -> None:
+    """A name the compiler takes for a new set (SPEC §1.4, `new-set`): graph_bad_name |
+    graph_name_taken."""
+    if not name or name in (".", "..") or SET_NAME_BAD.search(name) or name in ops_.RESERVED:
+        raise AriadneError("graph_bad_name", t("graph.bad_set_name", name=name, reserved=", ".join(ops_.RESERVED)))
+    if name in catalog(doc):
+        raise AriadneError("graph_name_taken", t("graph.name_taken", name=name, kind=catalog(doc)[name].get("kind", "?")))
+
+
 def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: Path, texts: dict | None = None,
               idempotent: bool = False) -> dict:
-    """Work out an edit without writing it: {path, created, old, new, diff, status,
-    old_sha256, sha256}. `texts` (path → text) stands in for files an earlier edit of a
-    batch already changed (their `old_sha256` is then None: the batch keeps the first).
-    `status` is "changed", or "already" when `idempotent` and the file already says what
-    the edit asks (then `new` is `old` and nothing is to be written); without
-    `idempotent` that case is graph_noop."""
+    """Work out an edit without writing it: {path, created, deleted, old, new, diff,
+    status, old_sha256, sha256}. `texts` (path → text, None: absent) stands in for files
+    an earlier edit of a batch already changed (their `old_sha256` is then None: the
+    batch keeps the first); `created` says whether the file is absent on disk, `deleted`
+    whether the edit removes it (`new` is then None). `status` is "changed", or
+    "already" when `idempotent` and the file already says what the edit asks (then
+    `new` is `old` and nothing is to be written); without `idempotent` that case is
+    graph_noop."""
     kind, names = parse_target(target)
+    if op in ops_.TARGET_KINDS and kind != ops_.TARGET_KINDS[op]:
+        raise AriadneError("graph_bad_target", t("graph.op_target", op=op, kind=ops_.TARGET_KINDS[op], target=target))
+    if op == "new-set":
+        check_set_name(doc, names["set"])
     try:
         ops_.target_file(target)  # no `.` or `..` path segment, no backslash, in a name
     except ops_.OpError:
@@ -549,18 +728,27 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
     path = target_path(doc, kind, names)
     full = repo / path
     if texts is not None and path in texts:
-        old, old_sha, created = texts[path], None, not full.exists()
+        old_text, old_sha, created = texts[path], None, not full.exists()
     else:
         data = _read(full)
         created, old_sha = data is None, sha256(data)
         try:
-            old = "" if data is None else _text(data)
+            old_text = None if data is None else _text(data)
         except UnicodeDecodeError as e:
             raise AriadneError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
-    try:
-        current = tomllib.loads(old)
-    except tomllib.TOMLDecodeError as e:
-        raise AriadneError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
+    old = "" if old_text is None else old_text
+    parsed = {}
+
+    def current() -> dict:
+        if "data" not in parsed:
+            try:
+                parsed["data"] = tomllib.loads(old)
+            except tomllib.TOMLDecodeError as e:
+                raise AriadneError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
+        return parsed["data"]
+
+    if op != "rm-set":
+        current()
     # What the Nix spec gives this same file (SPEC §2.6): the CLI writes TOML only, so it
     # refuses to change, repeat or remove what Nix decides there.
     nix = (doc.get("nix_spec") or {}).get(path)
@@ -572,16 +760,80 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         """The postcondition holds: graph_noop, or with `idempotent` an edit that writes nothing."""
         if not idempotent:
             raise AriadneError("graph_noop", message)
-        return {"path": path, "created": False, "old": old, "new": old, "diff": "", "status": ALREADY,
-                "message": message, "old_sha256": old_sha, "sha256": old_sha}
+        return {"path": path, "created": False, "deleted": False, "old": old, "new": old_text, "diff": "",
+                "status": ALREADY, "message": message, "old_sha256": old_sha, "sha256": old_sha}
 
-    if op in ("attach", "detach", "off", "on"):
+    noop = None
+    if op in ("new-set", "rm-set", "describe"):
+        name = names["set"]
+        exists = old_text is not None or set_exists(doc, name, texts)
+        if op == "new-set":
+            if exists:
+                have = current().get(ops_.DESCRIPTION_KEY) if old_text is not None \
+                    else (doc["sets"].get(name) or {}).get("description")
+                if value is None or have == value:
+                    return already(t("graph.set_there", name=name, path=path))
+                raise AriadneError("graph_set_exists", t("graph.set_exists", name=name, path=path,
+                                                         description=_value(have)))
+            args = [] if value is None else [value]
+        elif op == "rm-set":
+            if not exists or (old_text is None and not _nix_set(doc, name)):
+                return already(t("graph.set_not_there", name=name, path=path))
+            if _nix_set(doc, name):
+                st = (doc["sets"].get(name) or {}).get("spec_files") or {}
+                raise AriadneError("graph_from_nix", t("graph.from_nix", what=f"set {name}",
+                                                       attr=st.get("nix") or (nix or {}).get("attr") or f"sets.{name}",
+                                                       file=_nix_where(nix) if nix else "-"))
+            users = set_users(doc, name, repo=repo, texts=texts)
+            if users:
+                raise AriadneError("graph_set_in_use", t("graph.set_in_use", name=name, users="; ".join(
+                    f"{u['file']} ({u['key']}: {u['name']})" for u in users)), used_in=users)
+            args = []
+        else:
+            if not exists:
+                raise AriadneError("graph_unknown_set", t("graph.unknown_set", name=name,
+                                                          names=", ".join(sorted(doc["sets"])) or "-"))
+            if nix and nix.get("description") is not None:
+                from_nix("description")
+            mine = current().get(ops_.DESCRIPTION_KEY)
+            if not value:
+                noop = t("graph.no_description", path=path)
+            elif idempotent and mine == value:
+                return already(t("graph.already_description", path=path))
+            args = [value]
+    elif op in ("take", "untake"):
+        set_name, role = ref, value
+        theirs = ((nix or {}).get("take") or {}).get(set_name) or []
+        take = current().get(ops_.TAKE_KEY)
+        mine = ops_.roles_of(take.get(set_name)) if isinstance(take, dict) else []
+        if op == "take":
+            if not set_exists(doc, set_name, texts):
+                raise AriadneError("graph_unknown_set", t("graph.unknown_set", name=set_name,
+                                                          names=", ".join(sorted(doc["sets"])) or "-"))
+            declared = sorted(((doc["sets"].get(set_name) or {}).get("roles") or {})) \
+                if set_name in doc["sets"] else []
+            if role not in declared:
+                raise AriadneError("graph_unknown_role", t("graph.unknown_role", set=set_name, role=role,
+                                                           roles=", ".join(declared) or "-"))
+            if role in theirs:
+                from_nix(f"take.{set_name} = {role}")
+            if mine is not None and role in mine:
+                return already(t("graph.already_taken", set=set_name, role=role, path=path))
+            if not reaches_role(doc, names["host"], set_name, role, texts):
+                raise AriadneError("graph_role_unreached", t("graph.role_unreached", host=names["host"], set=set_name,
+                                                             role=role))
+        else:
+            if role in theirs and role not in (mine or []):
+                from_nix(f"take.{set_name} = {role}")
+            noop = t("graph.not_taken", set=set_name, role=role, path=path)
+        args = [set_name, role]
+    elif op in ("attach", "detach", "off", "on"):
         name = value
-        known = nodes(doc)
+        known = known_nodes(doc, texts)
         if name not in known:
             raise AriadneError("graph_unknown_node", t("graph.unknown_node", name=name, names=", ".join(sorted(known)) or "-"))
         key = USE_KEY if op in ("attach", "detach") else OFF_KEY
-        listed = list(current.get(key, []))
+        listed = list(current().get(key, []))
         adding = op in ("attach", "off")
         if nix and name in nix.get(key, []) and (adding or name not in listed):
             from_nix(f"{key} = [{name}]")
@@ -600,7 +852,8 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         args = [name]
     else:
         prim, slot, meta = _check_slot(doc, kind, ref)
-        mine = (current.get(prim) or {}).get(slot) if isinstance(current.get(prim), dict) else None
+        data = current()
+        mine = (data.get(prim) or {}).get(slot) if isinstance(data.get(prim), dict) else None
         theirs = ((nix or {}).get("values") or {}).get(prim, {}).get(slot)
         if theirs is not None:
             union = meta.get("merge") == "union"
@@ -628,21 +881,30 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
     # text (SPEC §1.6): `spec`, `spec batch` and replaying commits all edit through it.
     canonical_op = {"v": ops_.VERSION, "op": op, "target": ops_.canonical_target(target), "args": args}
     try:
-        new, status = ops_.apply(old, canonical_op)
+        new, status = ops_.apply(old_text, canonical_op)
     except ops_.OpError as e:
         if e.code == "ops_not_a_list":
-            raise AriadneError("graph_not_a_list", t("graph.not_a_list", ref=ref or key))
+            what = {"attach": USE_KEY, "detach": USE_KEY, "off": OFF_KEY, "on": OFF_KEY}.get(op) \
+                or (f"{ops_.TAKE_KEY}.{ref}" if op in ("take", "untake") else ref or op)
+            raise AriadneError("graph_not_a_list", t("graph.not_a_list", ref=what))
         error = str(e.__cause__) if e.__cause__ is not None else e.message
         raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=error))
     if status == ops_.ALREADY and noop is not None:
         return already(noop)
-    return {"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new), "status": CHANGED,
-            "old_sha256": old_sha, "sha256": sha256(new.encode("utf-8"))}
+    deleted = new is None and old_text is not None
+    return {"path": path, "created": created, "deleted": deleted, "old": old, "new": new,
+            "diff": _diff(path, old, new, created=old_text is None and new is not None, deleted=deleted),
+            "status": CHANGED, "old_sha256": old_sha, "sha256": None if new is None else sha256(new.encode("utf-8"))}
 
 
-def _diff(path: str, old: str, new: str) -> str:
-    return "".join(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
-                                        fromfile=f"a/{path}", tofile=f"b/{path}"))
+def _diff(path: str, old: str, new: str | None, *, created: bool = False, deleted: bool = False) -> str:
+    """The unified diff of one file. A removed file (`new` None) goes to /dev/null; an
+    empty file made or removed still has its two header lines."""
+    out = "".join(difflib.unified_diff(old.splitlines(keepends=True), (new or "").splitlines(keepends=True),
+                                       fromfile=f"a/{path}", tofile="/dev/null" if deleted else f"b/{path}"))
+    if not out and (created or deleted):
+        out = f"--- {'/dev/null' if created else 'a/' + path}\n+++ {'/dev/null' if deleted else 'b/' + path}\n"
+    return out
 
 
 def _errors(doc) -> set[tuple[str, str]]:
@@ -721,6 +983,11 @@ def _write_files(repo: Path, edits: list) -> tuple[list, dict | None]:
             if "old_sha256" in edit and sha256(old) != edit["old_sha256"]:
                 foreign = _restore(repo, saved)
                 return [], _concurrent(sorted({edit["path"], *foreign}))
+            if edit["new"] is None:  # rm-set: the file goes (Git's index is left as it is)
+                if old is not None:
+                    saved.append((edit["path"], full, old, [], None))
+                    full.unlink()
+                continue
             dirs = _missing_dirs(repo, full) if old is None else []
             data = edit["new"].encode("utf-8")
             saved.append((edit["path"], full, old, dirs, sha256(data)))
@@ -1009,13 +1276,23 @@ class BatchError(AriadneError):
 
 
 def op_value(op: str, args: dict) -> tuple[str | None, object]:
-    """(PRIMITIVE.SLOT or None, the value plan_edit wants) from an op's named arguments."""
+    """(`ref`, `value`) for plan_edit from an op's named arguments: PRIMITIVE.SLOT and
+    the value or item; None and the node; SET and ROLE for take/untake; None and the
+    description (None: none) for new-set and describe; None, None for rm-set."""
     if op == "set":
         return args["slot"], tomledit.parse_value(args["value"])
     if op in ("add", "remove"):
         return args["slot"], args["item"]
     if op == "unset":
         return args["slot"], None
+    if op in ("take", "untake"):
+        return args["set"], args["role"]
+    if op == "new-set":
+        return None, args.get("description") or None
+    if op == "describe":
+        return None, args["text"]
+    if op == "rm-set":
+        return None, None
     return None, args["name"]
 
 
@@ -1055,20 +1332,22 @@ def parse_batch_input(text: str) -> tuple[list[tuple[str, str, dict]], dict, lis
         if not isinstance(item, dict):
             raise bad(t("graph.batch_not_object"))
         op, target, args = item.get("op"), item.get("target"), item.get("args", [])
-        if op not in OP_ARGS:
+        if not isinstance(op, str) or op not in OP_ARGS:
             raise bad(t("graph.batch_unknown_op", op=op, ops=", ".join(OP_ARGS)))
         if not isinstance(target, str):
             raise bad(t("graph.batch_no_target"))
         want = OP_ARGS[op]
-        if not isinstance(args, list) or len(args) != len(want) or not all(isinstance(a, str) for a in args):
-            raise bad(t("graph.batch_args", op=op, n=len(want), names=" ".join(w.upper() for w in want)))
+        lo, hi = ops_.arity(op)
+        if not isinstance(args, list) or not lo <= len(args) <= hi or not all(isinstance(a, str) for a in args):
+            raise bad(t("graph.batch_args", op=op, n=lo if lo == hi else f"{lo}-{hi}",
+                        names=" ".join(w.upper() if j < lo else f"[{w.upper()}]" for j, w in enumerate(want)) or "-"))
         here = item.get("here")
         if here is not None:
             try:
                 check_here(here if isinstance(here, str) else repr(here))
             except AriadneError as e:
                 raise bad(e.message)
-        out.append((op, target, dict(zip(want, args))))
+        out.append((op, target, ops_.named_args(op, args)))
         heres.append(here)
     return out, expect, heres
 
@@ -1078,32 +1357,56 @@ def parse_batch(text: str) -> list[tuple[str, str, dict]]:
     return parse_batch_doc(text)[0]
 
 
+class FileState:
+    """The files a sequence of planned edits leaves (`spec batch`, `spec replay`): `texts`
+    (path → text, None: absent) is what the next edit is planned on; `files()` the files
+    that end different from how they started, as `spec batch` writes them. Whether a file
+    exists follows `ops.settle`: a file that was there or that `new-set` made stays even
+    when it ends empty, one only written into goes when it ends empty, `rm-set` removes it."""
+
+    def __init__(self):
+        self.texts: dict = {}
+        self.first: dict = {}
+        self.sure: dict = {}
+        self.order: list = []
+
+    def add(self, op: str, e: dict) -> None:
+        """Record a planned edit (`plan_edit`'s dict, or a replay step's) of op `op`."""
+        path = e["path"]
+        if path not in self.first:
+            self.first[path] = (None if e["created"] else e["old"], e["old_sha256"])
+            self.sure[path] = not e["created"]
+            self.order.append(path)
+        self.texts[path], self.sure[path] = ops_.settle(op, e["new"], self.sure[path])
+
+    def files(self) -> list[dict]:
+        out = []
+        for path in self.order:
+            old, old_sha = self.first[path]
+            new = self.texts[path]
+            if new == old:
+                continue  # its edits cancel out: not written
+            out.append({"path": path, "created": old is None, "deleted": new is None, "old": old or "", "new": new,
+                        "diff": _diff(path, old or "", new, created=old is None, deleted=new is None),
+                        "old_sha256": old_sha, "sha256": None if new is None else sha256(new.encode("utf-8"))})
+        return out
+
+
 def plan_batch_status(doc, ops: list, *, repo: Path, idempotent: bool = False) -> tuple[list[dict], list[str]]:
     """plan_batch, and the status of every edit ("changed" or, with `idempotent`,
     "already")."""
-    texts, first, order, statuses = {}, {}, [], []
+    state, statuses = FileState(), []
     for i, (op, target, args) in enumerate(ops):
         try:
             ref, value = op_value(op, args)
-            e = plan_edit(doc, op, target, ref, value, repo=repo, texts=texts, idempotent=idempotent)
+            e = plan_edit(doc, op, target, ref, value, repo=repo, texts=state.texts, idempotent=idempotent)
         except AriadneError as err:
             raise BatchError(i, err.code, t("graph.batch_item", index=i, message=f"{op} {target}: {err.message}"),
-                             detail=err.message)
+                             detail=err.message, **err.fields)
         statuses.append(e["status"])
-        if e["status"] == ALREADY:
-            continue
-        if e["path"] not in first:
-            first[e["path"]] = (e["old"], e["created"], e["old_sha256"])
-            order.append(e["path"])
-        texts[e["path"]] = e["new"]
-    out = []
-    for path in order:
-        old, created, old_sha = first[path]
-        new = texts[path]
-        if new != old:
-            out.append({"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new),
-                        "old_sha256": old_sha, "sha256": sha256(new.encode("utf-8"))})
-    return out, statuses
+        if e["status"] != ALREADY:
+            state.add(op, e)
+    return state.files(), statuses
 
 
 def plan_batch(doc, ops: list, *, repo: Path, idempotent: bool = False) -> list[dict]:
@@ -1145,7 +1448,7 @@ def run_batch(config, ops: list, *, yes: bool, loader=None, expect=None, base=No
 
 
 def _file_doc(f) -> dict:
-    return {"file": f["path"], "created": f["created"], "diff": f["diff"],
+    return {"file": f["path"], "created": f["created"], "deleted": bool(f.get("deleted")), "diff": f["diff"],
             "old_sha256": f["old_sha256"], "sha256": f["sha256"]}
 
 
@@ -1156,7 +1459,7 @@ def _batch_cmd(args) -> int:
         ops, more, heres = parse_batch_input(sys.stdin.read())
         for path, digest in more.items():
             add_expect(expect, path, digest)
-        entries = [{"index": i, "op": op, "target": target, "args": [a[k] for k in OP_ARGS[op]], "here": here}
+        entries = [{"index": i, "op": op, "target": target, "args": ops_.arg_list(op, a), "here": here}
                    for i, ((op, target, a), here) in enumerate(zip(ops, heres))]
         files, statuses, result, base = _run_batch(config, ops, yes=args.yes, expect=expect, base=args.base,
                                                    idempotent=args.idempotent, scope=scope_hook(config, entries))
@@ -1213,7 +1516,8 @@ def _print_written(result) -> None:
 def _edit_cmd(args) -> int:
     config = load_config(args.flake)
     op = args.spec_op
-    ref, value = op_value(op, {name: getattr(args, name) for name in OP_ARGS[op]})
+    named = {name: getattr(args, name) for name in OP_ARGS[op]}
+    ref, value = op_value(op, named)
     expect = parse_expect(args.expect)
     here = None if args.here is None else _check_here(args.here)
     planned = {}
@@ -1223,15 +1527,15 @@ def _edit_cmd(args) -> int:
         planned["edit"] = e
         return ([] if e["status"] == ALREADY else [e]), [e["status"]]
 
-    entries = [{"index": None, "op": op, "target": args.target, "args": [getattr(args, n) for n in OP_ARGS[op]],
-                "here": here}]
+    entries = [{"index": None, "op": op, "target": args.target, "args": ops_.arg_list(op, named), "here": here}]
     _, _, result, base = run_edits(config, planner, yes=args.yes, expect=expect, base=args.base,
                                    scope=scope_hook(config, entries))
     edit = planned["edit"]
     if args.json:
-        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"], "diff": edit["diff"],
+        emit({"schema": SCHEMA, "op": op, "file": edit["path"], "created": edit["created"] and edit["new"] is not None,
+              "deleted": bool(edit.get("deleted")), "diff": edit["diff"],
               "status": edit["status"], "old_sha256": edit["old_sha256"], "sha256": edit["sha256"], "base": base,
-              **result, "ops": canonical_list([(op, args.target, {name: getattr(args, name) for name in OP_ARGS[op]})])})
+              **result, "ops": canonical_list([(op, args.target, named)])})
         return _exit(result)
     if base:
         print(t("graph.base_checked", rev=base["rev"], commit=base["commit"][:12]))
@@ -1248,7 +1552,7 @@ def _edit_cmd(args) -> int:
     elif result["failure"]:
         _print_problems(result)
     else:
-        print(t("graph.written", path=edit["path"]))
+        print(t("graph.deleted" if edit.get("deleted") else "graph.written", path=edit["path"]))
         _print_written(result)
     return _exit(result)
 
@@ -1291,8 +1595,11 @@ def register(sub) -> None:
     def op(name, *positional):
         p = ops.add_parser(name, help=t(f"graph.op_{name}"))
         p.add_argument("target", metavar="TARGET", help=t("graph.opt_target"))
-        for arg, metavar in positional:
-            p.add_argument(arg, metavar=metavar)
+        for arg, metavar, *optional in positional:
+            if optional:
+                p.add_argument(arg, metavar=metavar, nargs="?", default=None)
+            else:
+                p.add_argument(arg, metavar=metavar)
         _guard_options(p)
         p.add_argument("--here", metavar="TARGET", help=t("graph.opt_here"))
         p.set_defaults(func=_edit_cmd)
@@ -1305,6 +1612,11 @@ def register(sub) -> None:
     op("detach", ("name", "NODE"))
     op("off", ("name", "NODE"))
     op("on", ("name", "NODE"))
+    op("new-set", ("description", "DESCRIPTION", "optional"))
+    op("rm-set")
+    op("describe", ("text", "TEXT"))
+    op("take", ("set", "SET"), ("role", "ROLE"))
+    op("untake", ("set", "SET"), ("role", "ROLE"))
 
     b = ops.add_parser("batch", help=t("graph.op_batch"))
     _guard_options(b)

@@ -124,7 +124,7 @@ def test_a_list_slot_prefers_items_and_falls_back_to_set():
     (HOST.replace("a = 1  # a scalar", "a = 2  # two"), "format"),
     (HOST.replace("a = 1", "a  =  2"), "format"),
     (HOST.replace('users = ["u"]', 'users = ["u", "v"]'), "frame"),
-    (HOST + "\n[take]\nwatch = \"server\"\n", "frame"),
+    (HOST + "\n[take]\nwatch = 3\n", "shape"),  # a take that is no role nor list of roles
     ("stray = 1\n" + HOST, "shape"),  # a top-level key that is neither frame nor table
     (HOST.replace('m = ["k"]', "m = { a = 1 }"), "shape"),
     (HOST.replace('m = ["k"]', "m = 1979-05-27"), "shape"),
@@ -146,8 +146,13 @@ def test_new_and_deleted_files():
     assert d["reason"]["code"] == "format"
     assert check("users/u/on/h.toml", None, "")["reason"]["code"] == "data"  # no op makes an empty file
     assert check("hosts/n/host.toml", None, 'users = ["u"]\n')["reason"]["code"] == "frame"
+    d = check("users/u/user.toml", FILES["users/u/user.toml"], None)
+    assert d == {"file": "users/u/user.toml", "ops": [], "exact": False, "reason": d["reason"]} and d["reason"]["code"] == "deleted"
+    # a set file is made with new-set and removed with rm-set (tests/test_set_ops.py has more)
     d = check("sets/s.toml", FILES["sets/s.toml"], None)
-    assert d == {"file": "sets/s.toml", "ops": [], "exact": False, "reason": d["reason"]} and d["reason"]["code"] == "deleted"
+    assert d["exact"] and [ops._op_line(o) for o in d["ops"]] == ["rm-set set:s"]
+    d = check("sets/n.toml", None, "")
+    assert d["exact"] and [ops._op_line(o) for o in d["ops"]] == ["new-set set:n"]
 
 
 def test_paths_and_targets_are_inverse():
@@ -190,9 +195,9 @@ def test_the_working_tree_untracked_intent_to_add_and_deleted(flake):
     head = git(flake, "rev-parse", "HEAD").strip()
     assert (doc["schema"], doc["op"], doc["version"], doc["base"]) == (2, "infer", 1, {"rev": "HEAD", "commit": head})
     assert [(f["file"], f["exact"]) for f in doc["files"]] == [
-        ("hosts/h/host.toml", True), ("sets/s.toml", False), ("sets/t.toml", True), ("users/u/on/h.toml", True)]
-    assert doc["files"][1]["reason"]["code"] == "deleted"
-    assert [ops._op_line(o) for o in doc["ops"]] == ["add host:h q.m n", "attach set:t s", "attach user:u@h x"]
+        ("hosts/h/host.toml", True), ("sets/s.toml", True), ("sets/t.toml", True), ("users/u/on/h.toml", True)]
+    assert [ops._op_line(o) for o in doc["ops"]] == [
+        "add host:h q.m n", "rm-set set:s", "new-set set:t", "attach set:t s", "attach user:u@h x"]
 
 
 def test_paths_and_base(flake):
@@ -266,7 +271,7 @@ def test_a_flake_in_a_subdirectory(tmp_path):
     write(flake, "sets/new.toml", 'off = ["z"]\n')
     doc = doc_of(flake)
     assert [f["file"] for f in doc["files"]] == ["sets/new.toml", "sets/s.toml"]
-    assert [ops._op_line(o) for o in doc["ops"]] == ["off set:new z", "attach set:s y"]
+    assert [ops._op_line(o) for o in doc["ops"]] == ["new-set set:new", "off set:new z", "attach set:s y"]
 
 
 def test_text_output(flake):

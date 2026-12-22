@@ -24,7 +24,7 @@ import sys
 from contextlib import nullcontext
 
 from . import graph, ops
-from .core import SCHEMA, AriadneError, emit, repo_lock, sha256, signals_raise, t
+from .core import SCHEMA, AriadneError, emit, repo_lock, signals_raise, t
 
 APPLIED, ALREADY, CLASH, PRECONDITION = "applied", "already", "clash", "precondition"
 
@@ -66,7 +66,8 @@ def text_step(base: dict):
         path = ops.target_file(op["target"])
         old = texts[path] if path in texts else base.get(path)
         new, status = ops.apply(old, op)
-        return {"path": path, "created": base.get(path) is None, "old": "" if old is None else old, "new": new,
+        return {"path": path, "created": base.get(path) is None, "old": "" if old is None else old,
+                "new": new,
                 "old_sha256": None, "status": graph.ALREADY if status == ops.ALREADY else graph.CHANGED}
     return step
 
@@ -75,7 +76,7 @@ def graph_step(doc, repo):
     """The CLI's step: `spec`'s own planning (graph.plan_edit, idempotent) on REV's graph
     and REV's files under `repo`."""
     def step(texts: dict, op: dict) -> dict:
-        ref, value = graph.op_value(op["op"], dict(zip(ops.OP_ARGS[op["op"]], op["args"])))
+        ref, value = graph.op_value(op["op"], ops.named_args(op["op"], op["args"]))
         return graph.plan_edit(doc, op["op"], op["target"], ref, value, repo=repo, texts=texts, idempotent=True)
     return step
 
@@ -85,7 +86,8 @@ def _clash(op: dict, upstream: list[dict], held: list[tuple[int, dict]]) -> dict
         if ops.commutes(op, other) == "clash":
             return {"with": "upstream", "index": j, "op": other}
     for j, other in held:
-        if ops.commutes(op, other) != "independent":
+        # Not independent of a held-back op, or needing the set it would create.
+        if ops.commutes(op, other) != "independent" or ops.needs(op, other):
             return {"with": "local", "index": j, "op": other}
     return None
 
@@ -101,11 +103,11 @@ def classify(local: list[dict], upstream: list[dict], step) -> tuple[list[dict],
     local op that was not applied (moving it before that one would change their order);
     `precondition` when the step refuses it (`error`: the code and message `spec` gives);
     else `applied`. Clashing and refused ops are not applied and block nothing else."""
-    texts, first, order, results, held = {}, {}, [], [], []
+    state, results, held = graph.FileState(), [], []
     for i, op in enumerate(local):
         entry = {"index": i, "op": op, "status": APPLIED, "clash": None, "error": None}
         try:
-            edit, error = step(texts, op), None
+            edit, error = step(state.texts, op), None
         except AriadneError as e:
             edit, error = None, {"code": e.code, "message": e.message}
         if edit is not None and edit["status"] == graph.ALREADY:
@@ -115,22 +117,11 @@ def classify(local: list[dict], upstream: list[dict], step) -> tuple[list[dict],
         elif error is not None:
             entry.update(status=PRECONDITION, error=error)
         else:
-            if edit["path"] not in first:
-                first[edit["path"]] = (edit["old"], edit["created"], edit["old_sha256"])
-                order.append(edit["path"])
-            texts[edit["path"]] = edit["new"]
+            state.add(op["op"], edit)
         if entry["status"] in (CLASH, PRECONDITION):
             held.append((i, op))
         results.append(entry)
-    files = []
-    for path in order:
-        old, created, old_sha = first[path]
-        new = texts[path]
-        if new != old:
-            files.append({"path": path, "created": created, "old": old, "new": new,
-                          "diff": graph._diff(path, old, new), "old_sha256": old_sha,
-                          "sha256": sha256(new.encode("utf-8"))})
-    return results, files
+    return results, state.files()
 
 
 def pending(results: list[dict]) -> list[dict]:

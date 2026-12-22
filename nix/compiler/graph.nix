@@ -44,6 +44,7 @@ in
           sets = toContract.sets k d.detail.tree;
           values = toContract.values d.detail.host;
           roles = d.detail.roles.held;
+          take = d.detail.take;
           user_values = lib.mapAttrs (u: x: {
             inherit (x) files use off active deviations;
             spec_files = lib.mapAttrs (_: specFilesOf) src.users.${u};

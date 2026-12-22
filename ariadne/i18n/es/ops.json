@@ -39,5 +39,8 @@
   "ops.infer_reorder": "el orden de {ref} cambió de una forma que add/remove (ni attach/detach, off/on) no dan.",
   "ops.infer_cannot_apply": "las operaciones deducidas no se pueden aplicar: {error}",
   "ops.infer_data": "reproducir las operaciones deducidas da otros datos (una lista o tabla vacía que las operaciones no dejan, por ejemplo).",
-  "ops.infer_format": "reproducir las operaciones deducidas da los mismos datos pero no los mismos bytes (comentarios, espacios u orden) en {path}."
+  "ops.infer_format": "reproducir las operaciones deducidas da los mismos datos pero no los mismos bytes (comentarios, espacios u orden) en {path}.",
+  "ops.bad_op_target": "{op} lleva un objetivo {kind}:NOMBRE.",
+  "ops.set_exists": "{path} existe con otra descripción ({description}).",
+  "ops.take_not_table": "`take` no es una tabla [take]"
 }

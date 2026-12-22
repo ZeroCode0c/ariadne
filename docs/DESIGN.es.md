@@ -331,6 +331,31 @@ Operaciones del atlas y lo que hacen en los archivos:
 | Quitar un nodo del ecosistema para todos | lo quita del conjunto (o lo corta dentro del conjunto) |
 | Cambiar un valor en una máquina | escribe el hueco en `host.toml` (queda como desvío) |
 | Agrupar máquinas | crea un conjunto de rol y lo conecta a cada una |
+| Crear una colección (un ecosistema, un conjunto de rol, uno vacío para llenarlo) | `new-set`: crea `sets/<S>.toml`, con su descripción si se da |
+| Describirla | `describe`: escribe `description` en el conjunto |
+| Meter una colección en otra, o una primitiva en ella | `attach` sobre el conjunto: la añade a su `use` |
+| Borrar una colección | `rm-set`: borra el archivo, solo cuando nada la usa, la corta ni toma un rol suyo |
+| Dar a una máquina un rol de un conjunto | `take`: añade el rol a `[take]` en `host.toml` |
+| Soltarlo | `untake`: lo quita de `[take]` |
+
+Cada fila es una operación, y ninguna es un paquete de otras: el atlas puede ofrecer
+cada arista por separado. Crear, conectar y borrar varias a la vez es un lote de ellas
+(§14). Dos se niegan en lugar de adivinar:
+
+- **Borrar un conjunto que aún se usa se niega**, con la lista de archivos que lo
+  usan, lo cortan o toman un rol suyo, en lugar de limpiarlos. Cada uno es una
+  decisión del dueño de otro archivo (una máquina que corta una pieza del conjunto,
+  un usuario que lo trae); quitarlos en silencio sería el cambio que nadie vio (§15).
+  El frontal puede ofrecer las ediciones que lo liberan, y un solo lote puede
+  hacerlas y borrarlo.
+- **Tomar un rol que la máquina no puede tener se niega.** Una máquina tiene un rol
+  solo si lo toma y su árbol alcanza la parte del rol (§13); una toma que no alcanza
+  es solo un aviso para el compilador, así que `spec` lo dice antes de escribir:
+  conecta antes el conjunto (en el mismo lote, si se quiere).
+
+Los nombres siguen la regla del compilador y nada más estricto: un conjunto no puede
+llamarse como una primitiva (los nodos comparten un espacio de nombres, §4), pero sí
+como una máquina o un usuario, que no son nodos.
 
 ## 8. El compilador: que la memoria no haga falta
 
@@ -588,6 +613,19 @@ define y versiona (SPEC §1.6), y un commit lleva sus operaciones como trailers.
   independientes en un archivo quedan en el orden en que se hicieron. Se promete
   igualdad de datos, no de texto, porque el orden en que dos personas añadieron
   cosas a una lista no tiene significado que conservar.
+- **Que un conjunto exista también es una clave.** Crear y borrar un conjunto
+  (`new-set`, `rm-set`) son operaciones sobre el archivo mismo: chocan con cualquier
+  otra edición de ese archivo, y borrar choca con cualquier edición en otro sitio que
+  nombre el conjunto, porque una de las dos se niega en uno de los órdenes. Crear un
+  conjunto y conectarlo en algún sitio son independientes para los archivos, pero la
+  conexión **necesita** el conjunto; al reproducir se aparta una operación cuyo
+  conjunto habría creado una creación apartada, en lugar de dejar que falle como un
+  nodo que falta. Tomar y soltar un rol son elementos de una lista, como conectar.
+- **El vocabulario crece sin versión nueva.** Las operaciones de conjuntos y roles se
+  sumaron a las ocho primeras con `v: 1`, porque nada de lo que existía cambió de
+  significado: un lector antiguo no las conoce y llama manual a ese commit, lo que
+  solo quiere decir que lleva el diff en lugar de las operaciones. Una versión se
+  gasta en un cambio de significado, nunca en una palabra nueva.
 - **Rebasar las operaciones, no el texto.** Cuando las ediciones de una máquina se
   encuentran con lo que ha llegado, `spec replay --onto REV` aplica sus operaciones
   una a una a los archivos de REV en lugar de fusionar líneas. Una operación cuyo

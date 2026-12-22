@@ -39,5 +39,8 @@
   "ops.infer_reorder": "the order of {ref} changed in a way add/remove (or attach/detach, off/on) cannot give.",
   "ops.infer_cannot_apply": "the inferred ops cannot be applied: {error}",
   "ops.infer_data": "replaying the inferred ops gives other data (an empty list or table the ops cannot leave, say).",
-  "ops.infer_format": "replaying the inferred ops gives the same data but not the same bytes (comments, spacing or order differ) in {path}."
+  "ops.infer_format": "replaying the inferred ops gives the same data but not the same bytes (comments, spacing or order differ) in {path}.",
+  "ops.bad_op_target": "{op} takes a {kind}:NAME target.",
+  "ops.set_exists": "{path} exists with another description ({description}).",
+  "ops.take_not_table": "`take` is not a [take] table"
 }

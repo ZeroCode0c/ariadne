@@ -24,9 +24,42 @@ from . import tomledit
 from .core import SCHEMA, AriadneError, emit, load_config, t
 
 USE_KEY, OFF_KEY = "use", "off"  # frame keys: what a file uses, and what it cuts (SPEC §2.2)
-# The eight ops of `spec` (SPEC §1.4) and the names of their arguments, in order.
+DESCRIPTION_KEY, TAKE_KEY = "description", "take"  # a set's description; a host's roles (SPEC §2.7)
+WHOLE = "*"  # the key of the ops on a file itself (new-set, rm-set): no slot or frame key is "*"
+# The ops of `spec` (SPEC §1.4) and the names of their arguments, in order. The first eight
+# came first; the vocabulary grows within the same version (SPEC §1.6), never changes.
 OP_ARGS = {"set": ("slot", "value"), "unset": ("slot",), "add": ("slot", "item"), "remove": ("slot", "item"),
-           "attach": ("name",), "detach": ("name",), "off": ("name",), "on": ("name",)}
+           "attach": ("name",), "detach": ("name",), "off": ("name",), "on": ("name",),
+           "new-set": ("description",), "rm-set": (), "describe": ("text",),
+           "take": ("set", "role"), "untake": ("set", "role")}
+OPTIONAL = {"new-set": 1}  # how many trailing arguments an op may leave out
+# The ops that take one kind of target only (the others take any).
+TARGET_KINDS = {"new-set": "set", "rm-set": "set", "describe": "set", "take": "host", "untake": "host"}
+FILE_OPS = ("new-set", "rm-set")  # ops on the file itself: it exists afterwards, or not
+# Words no node may be called (the compiler's `reserved`, SPEC §2.2): frame keys and the
+# namespace's own options.
+RESERVED = ("users", "use", "off", "description", "host", "on", "take", "roles", "from")
+NAMING = ("attach", "detach", "off", "on", "take", "untake")  # ops whose first argument names a node or set
+
+
+def arity(op: str) -> tuple[int, int]:
+    """(fewest, most) arguments `op` takes."""
+    n = len(OP_ARGS[op])
+    return n - OPTIONAL.get(op, 0), n
+
+
+def arg_list(op: str, named: dict) -> list:
+    """The positional arguments of `op` from named ones ({"slot", "value"}…); trailing
+    optional ones that are missing (None) are left out."""
+    out = [named.get(w) for w in OP_ARGS[op]]
+    while len(out) > arity(op)[0] and out and out[-1] is None:
+        out.pop()
+    return out
+
+
+def named_args(op: str, args: list) -> dict:
+    """The inverse of arg_list: {name: value}, a missing optional argument as None."""
+    return {w: (args[i] if i < len(args) else None) for i, w in enumerate(OP_ARGS[op])}
 
 
 def parse_target(raw: str) -> tuple[str, dict]:
@@ -51,8 +84,9 @@ TRAILER = "Ariadne-Op"
 FILES = {"host": "hosts/{host}/host.toml", "user": "users/{user}/user.toml",
          "user@host": "users/{user}/on/{host}.toml", "set": "sets/{set}.toml"}
 SPEC_FILE = re.compile(r"^(hosts/[^/]+/host|users/[^/]+/user|users/[^/]+/on/[^/]+|sets/[^/]+)\.toml$")
-ELEMENT_OPS = {"add": "remove", "remove": "add", "attach": "detach", "detach": "attach", "off": "on", "on": "off"}
-ADDING = ("add", "attach", "off")
+ELEMENT_OPS = {"add": "remove", "remove": "add", "attach": "detach", "detach": "attach", "off": "on", "on": "off",
+               "take": "untake", "untake": "take"}
+ADDING = ("add", "attach", "off", "take")
 ABSENT = None  # a file that does not exist, in a texts map
 APPLIED, ALREADY = "applied", "already"  # what `apply` says it did
 
@@ -88,26 +122,40 @@ def canonical_value(raw: str) -> str:
         raise OpError("ops_invalid", t("ops.bad_value", value=raw, error=str(e)))
 
 
+def _bad_args(op: str) -> OpError:
+    want = OP_ARGS[op]
+    lo, hi = arity(op)
+    names = " ".join(w.upper() if i < lo else f"[{w.upper()}]" for i, w in enumerate(want)) or "-"
+    return OpError("ops_invalid", t("ops.bad_args", op=op, n=lo if lo == hi else f"{lo}-{hi}", names=names))
+
+
 def canonical(op, target, args) -> dict:
     """The canonical op from `op`, `target` and its arguments (a list of strings as in a
-    batch, or the named arguments `spec` parses: {"slot", "value"|"item"} or {"name"})."""
-    if op not in OP_ARGS:
+    batch, or the named arguments `spec` parses: {"slot", "value"|"item"}, {"name"},
+    {"description"}, {"text"} or {"set", "role"})."""
+    if not isinstance(op, str) or op not in OP_ARGS:
         raise OpError("ops_invalid", t("ops.bad_op", op=op, ops=", ".join(OP_ARGS)))
     want = OP_ARGS[op]
+    lo, hi = arity(op)
     if isinstance(args, dict):
-        args = [args.get(w) for w in want]
-    if not isinstance(args, list) or len(args) != len(want) or not all(isinstance(a, str) for a in args):
-        raise OpError("ops_invalid", t("ops.bad_args", op=op, n=len(want), names=" ".join(w.upper() for w in want)))
+        args = arg_list(op, args)
+    if not isinstance(args, list) or not lo <= len(args) <= hi or not all(isinstance(a, str) for a in args):
+        raise _bad_args(op)
     args = list(args)
-    if want[0] == "slot":
+    if want and want[0] == "slot":
         prim, dot, slot = args[0].partition(".")
         if not dot or not tomledit.BARE_KEY.match(prim) or not tomledit.BARE_KEY.match(slot):
             raise OpError("ops_invalid", t("ops.bad_slot", ref=args[0]))
-    elif not args[0]:
-        raise OpError("ops_invalid", t("ops.bad_args", op=op, n=len(want), names=" ".join(w.upper() for w in want)))
+    elif op in NAMING and not all(args):
+        raise _bad_args(op)  # a node, a set or a role is never empty
     if op == "set":
         args[1] = canonical_value(args[1])
-    return {"v": VERSION, "op": op, "target": canonical_target(target), "args": args}
+    if op == "new-set" and args == [""]:
+        args = []  # an empty description is none: one spelling
+    canon = canonical_target(target)
+    if op in TARGET_KINDS and not canon.startswith(TARGET_KINDS[op] + ":"):
+        raise OpError("ops_invalid", t("ops.bad_op_target", op=op, kind=TARGET_KINDS[op]))
+    return {"v": VERSION, "op": op, "target": canon, "args": args}
 
 
 def canonical_list(edits) -> list[dict]:
@@ -172,14 +220,40 @@ def target_of(path: str) -> str | None:
 
 def key(op: dict) -> tuple[str, str]:
     """What an op touches: (file, PRIMITIVE.SLOT) for set/unset/add/remove, (file, "use")
-    for attach/detach, (file, "off") for off/on."""
-    if op["op"] in ("attach", "detach"):
+    for attach/detach, (file, "off") for off/on, (file, "description") for describe,
+    (file, "take.SET") for take/untake and (file, "*"), the file itself, for new-set and
+    rm-set."""
+    name = op["op"]
+    if name in ("attach", "detach"):
         k = USE_KEY
-    elif op["op"] in ("off", "on"):
+    elif name in ("off", "on"):
         k = OFF_KEY
+    elif name in FILE_OPS:
+        k = WHOLE
+    elif name == "describe":
+        k = DESCRIPTION_KEY
+    elif name in ("take", "untake"):
+        k = f"{TAKE_KEY}.{op['args'][0]}"
     else:
         k = op["args"][0]
     return target_file(op["target"]), k
+
+
+def set_of(op: dict) -> str | None:
+    """The set an op's target is (`set:S` → S), or None."""
+    return op["target"][len("set:"):] if op["target"].startswith("set:") else None
+
+
+def named_set(op: dict) -> str | None:
+    """The set an op names from its arguments, if what it names is a set: the node of an
+    attach/detach/off/on up to its first `/` (a role's part `S/ROLE` names S; a
+    primitive's own node names the primitive, which is never a set), or the SET of
+    take/untake. None for the other ops."""
+    if op["op"] in ("take", "untake"):
+        return op["args"][0]
+    if op["op"] in ("attach", "detach", "off", "on"):
+        return op["args"][0].split("/", 1)[0]
+    return None
 
 
 # --- applying ops to texts -----------------------------------------------------------
@@ -191,19 +265,83 @@ def _literal(v) -> str | None:
         return None
 
 
-def apply(text: str | None, op: dict) -> tuple[str, str]:
+def _edit(path: str, old: str, table, k, value, remove: bool) -> str:
+    try:
+        return tomledit.edit(old, table, k, value, remove=remove)
+    except tomledit.TomlEditError as e:
+        raise OpError("ops_cannot_edit", t("ops.cannot_edit", path=path, error=str(e))) from e
+
+
+def roles_of(value) -> list[str] | None:
+    """A `[take]` entry as a list of roles (a string is one role); None when it is
+    neither a string nor a list of strings."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list) and all(isinstance(x, str) for x in value):
+        return list(value)
+    return None
+
+
+def take_value(roles: list[str]):
+    """The one shape `take` writes: one role a string, several a list, none nothing (None)."""
+    return None if not roles else roles[0] if len(roles) == 1 else list(roles)
+
+
+def _apply_set_op(text: str | None, op: dict, path: str) -> tuple[str | None, str]:
+    """new-set and rm-set: the file itself."""
+    name, args = op["op"], op["args"]
+    if name == "rm-set":
+        return None, (ALREADY if text is None else APPLIED)
+    if text is None:
+        return ("" if not args else _edit(path, "", None, DESCRIPTION_KEY, args[0], False)), APPLIED
+    if not args:
+        return text, ALREADY
+    try:
+        have = tomllib.loads(text).get(DESCRIPTION_KEY)
+    except tomllib.TOMLDecodeError as e:
+        raise OpError("ops_bad_file", t("ops.bad_file", path=path, error=str(e)))
+    if have == args[0]:
+        return text, ALREADY
+    raise OpError("ops_set_exists", t("ops.set_exists", path=path, description=json.dumps(have, ensure_ascii=False)))
+
+
+def apply(text: str | None, op: dict) -> tuple[str | None, str]:
     """Apply one canonical op to its file's text (None: the file does not exist yet).
     Returns (new text, status): "applied", or "already" when the file has the op's effect
-    already (where `spec` says graph_noop; for `set`, the same value: the line is still
-    rewritten, as `spec` does). Only file checks: names, scopes and the Nix spec need the
-    graph. Raises OpError ops_bad_file | ops_not_a_list | ops_cannot_edit."""
+    already (where `spec` says graph_noop; for `set` and `describe`, the same value: the
+    line is still rewritten, as `spec` does). The new text is None only after `rm-set`
+    (the file goes). Only file checks: names, scopes and the Nix spec need the graph.
+    Raises OpError ops_bad_file | ops_not_a_list | ops_cannot_edit | ops_set_exists."""
     path = target_file(op["target"])
+    name, args = op["op"], op["args"]
+    if name in FILE_OPS:
+        return _apply_set_op(text, op, path)
     old = "" if text is None else text
     try:
         data = tomllib.loads(old)
     except tomllib.TOMLDecodeError as e:
         raise OpError("ops_bad_file", t("ops.bad_file", path=path, error=str(e)))
-    name, args = op["op"], op["args"]
+    if name == "describe":
+        have = data.get(DESCRIPTION_KEY)
+        if not args[0]:
+            if have is None:
+                return old, ALREADY
+            return _edit(path, old, None, DESCRIPTION_KEY, None, True), APPLIED
+        return _edit(path, old, None, DESCRIPTION_KEY, args[0], False), (ALREADY if have == args[0] else APPLIED)
+    if name in ("take", "untake"):
+        set_, role = args
+        table = data.get(TAKE_KEY, {})
+        if not isinstance(table, dict):
+            raise OpError("ops_cannot_edit", t("ops.cannot_edit", path=path, error=t("ops.take_not_table")))
+        roles = roles_of(table.get(set_))
+        if roles is None:
+            raise OpError("ops_not_a_list", t("ops.not_a_list", ref=f"{TAKE_KEY}.{set_}", path=path))
+        if (role in roles) == (name == "take"):
+            return old, ALREADY
+        value = take_value(roles + [role] if name == "take" else [r for r in roles if r != role])
+        return _edit(path, old, TAKE_KEY, set_, value, value is None), APPLIED
     if name in ("attach", "detach", "off", "on"):
         node = args[0]
         k = USE_KEY if name in ("attach", "detach") else OFF_KEY
@@ -233,11 +371,22 @@ def apply(text: str | None, op: dict) -> tuple[str, str]:
                 return old, "already"
             value = mine + [args[1]] if name == "add" else [x for x in mine if x != args[1]]
             remove, status = False, "applied"
-    try:
-        new = tomledit.edit(old, table, k, value, remove=remove)
-    except tomledit.TomlEditError as e:
-        raise OpError("ops_cannot_edit", t("ops.cannot_edit", path=path, error=str(e))) from e
-    return new, status
+    return _edit(path, old, table, k, value, remove), status
+
+
+def settle(op_name: str, new: str | None, sure: bool) -> tuple[str | None, bool]:
+    """Where a file stands after an op along a sequence: (its text, None when absent;
+    whether it exists whatever its content). A file that existed, or that `new-set` made,
+    is `sure`: it stays even if it ends empty. One an op made by writing into it (an
+    `attach` on an absent set file, say) exists only while it has content, so edits
+    that cancel out leave no file (SPEC §1.4, batches). `rm-set` removes it."""
+    if op_name == "rm-set":
+        return None, False
+    if op_name == "new-set":
+        return new, True
+    if new == "" and not sure:
+        return None, False
+    return new, sure
 
 
 class ReplayError(OpError):
@@ -249,27 +398,56 @@ class ReplayError(OpError):
 def apply_all(texts: dict, ops: list[dict]) -> tuple[dict, list[str]]:
     """Apply ops in order to a map path → text (None: absent). Returns the new map (a
     file still empty that did not exist stays absent, as `spec batch` writes no file
-    whose edits cancel out) and each op's status. Raises ReplayError with the index."""
+    whose edits cancel out, unless `new-set` made it: `settle`) and each op's status.
+    Raises ReplayError with the index."""
     out, statuses = dict(texts), []
+    sure = {p: v is not None for p, v in texts.items()}
     for i, op in enumerate(ops):
         path = target_file(op["target"])
         try:
             new, status = apply(out.get(path), op)
         except OpError as e:
             raise ReplayError(i, e)
-        out[path] = new
+        out[path], sure[path] = settle(op["op"], new, sure.get(path, False))
         statuses.append(status)
-    return {p: (None if v == "" and texts.get(p) is None else v) for p, v in out.items()
-            if v is not None or p in texts}, statuses
+    return out, statuses  # every path given or touched; None: absent
 
 
 # --- commutation ---------------------------------------------------------------------
+
+def _commutes_file(a: dict, b: dict) -> str:
+    """commutes() when one of the two is new-set or rm-set (SPEC §1.6, the rows below the
+    line): an op on the file itself clashes with any other op on that file; rm-set S
+    also clashes with an op elsewhere that names S (one of the two is refused in one
+    order); new-set S does not (the other op only needs it: `needs`)."""
+    if a["op"] in FILE_OPS and b["op"] in FILE_OPS:
+        if set_of(a) != set_of(b):
+            return "independent"
+        return "same" if a["op"] == b["op"] and a["args"] == b["args"] else "clash"
+    x, y = (a, b) if a["op"] in FILE_OPS else (b, a)
+    if target_file(y["target"]) == target_file(x["target"]):
+        return "clash"
+    if x["op"] == "rm-set" and named_set(y) == set_of(x):
+        return "clash"
+    return "independent"
+
+
+def needs(a: dict, b: dict) -> bool:
+    """Does `a` need what `b` makes? True when `b` is `new-set S` and `a` (not itself an op
+    on the file) names S or edits `sets/S.toml`: applied without it, `spec` would refuse
+    `a` (an unknown node, set or role). For the files the two may be independent."""
+    if b["op"] != "new-set" or a["op"] in FILE_OPS:
+        return False
+    return named_set(a) == set_of(b) or target_file(a["target"]) == target_file(b["target"])
+
 
 def commutes(a: dict, b: dict) -> str:
     """"independent" | "same" | "clash" for two canonical ops (SPEC §1.6, table).
     independent: either order, both take effect and the files end with the same data.
     same: they have the same effect; after one, the other is `already`.
     clash: the order decides the result, or one undoes the other."""
+    if a["op"] in FILE_OPS or b["op"] in FILE_OPS:
+        return _commutes_file(a, b)
     ka, kb = key(a), key(b)
     if ka != kb:
         return "independent"
@@ -280,7 +458,8 @@ def commutes(a: dict, b: dict) -> str:
         return "same" if oa == ob else "clash"
     if oa in ELEMENT_OPS or ob in ELEMENT_OPS:
         return "clash"  # a whole value against one of its items: conservative
-    if oa == ob == "unset" or (oa == ob == "set" and a["args"][1] == b["args"][1]):
+    if oa == ob == "unset" or (oa == ob == "set" and a["args"][1] == b["args"][1]) \
+            or (oa == ob == "describe" and a["args"] == b["args"]):
         return "same"
     return "clash"
 
@@ -416,7 +595,7 @@ def _commutes_cmd(args) -> int:
     result = commutes(a, b)
     if args.json:
         emit({"schema": SCHEMA, "op": "commutes", "version": VERSION, "result": result,
-              "ops": [a, b], "keys": [list(key(a)), list(key(b))]})
+              "ops": [a, b], "keys": [list(key(a)), list(key(b))], "needs": [needs(a, b), needs(b, a)]})
     else:
         print(result)
     return 0

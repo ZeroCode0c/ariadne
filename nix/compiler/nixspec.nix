@@ -16,7 +16,7 @@ let
   inherit (builtins) attrNames concatMap elem filter isAttrs isFunction isList isPath isString toJSON;
   inherit (self) M err fileOf setFile fileKinds nameList isNameList isUnion relative catalog nodesOf checkFile
     nixSpec nixPath specTree posIn nixLabel checkNix mergeFile mergeSets mergeSources sourceNix
-    nixLayers tomlExists specFilesOf nixDoc setData specSets;
+    nixLayers tomlExists specFilesOf nixDoc setData specSets roleTakes;
   sections = [ "hosts" "users" "sets" ];
   attrsIn = x: if isAttrs x then lib.filterAttrs (_: isAttrs) x else { };
 in
@@ -315,7 +315,10 @@ in
       use = o.nix.use or [ ];
       off = o.nix.off or [ ];
       values = removeAttrs o.nix [ "use" "off" "users" "description" "take" "roles" "from" ];
-    } // lib.optionalAttrs (o.nix ? users) { inherit (o.nix) users; };
+    } // lib.optionalAttrs (o.nix ? users) { inherit (o.nix) users; }
+      # So `spec` can refuse to edit in TOML what Nix decides (SPEC §1.4): a host's take, a set's description.
+      // lib.optionalAttrs (o.nix ? take && builtins.isAttrs o.nix.take) { take = roleTakes o.nix; }
+      // lib.optionalAttrs (o.nix ? description) { inherit (o.nix) description; };
   };
 
   # Every set, both sides merged: what the graph lists.

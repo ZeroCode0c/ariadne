@@ -160,6 +160,7 @@
     "nix": null,
     "toml": "hosts/desktop/host.toml"
    },
+   "take": {},
    "tree": [
     {
      "file": "hosts/desktop/host.toml",
@@ -413,6 +414,7 @@
     "nix": null,
     "toml": "hosts/laptop/host.toml"
    },
+   "take": {},
    "tree": [],
    "use": [],
    "user_values": {

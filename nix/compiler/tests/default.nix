@@ -774,6 +774,13 @@ let
     hosts.tv = { users = [ ]; use = [ "watch" ]; take.watch = "viewer"; };
     sets.watch = watchNix;
   }; } "en";
+  NO2 = mkWith { root = ./nix-only; primitives = rolePrims; spec = {
+    hosts.tv = { users = [ ]; use = [ "watch" ]; take.watch = "viewer"; };
+    sets.watch = watchNix // { description = "Watch, from Nix."; };
+  }; } "en";
+  # repo-roles, with desktop cutting the part of the role it takes (a take it does not hold).
+  cutTake = mkWith { root = ./repo-roles; primitives = rolePrims;
+    spec.hosts.desktop.off = [ "watch/viewer" ]; } "en";
   # repo-roles on disk, plus a host only in Nix that also takes the single role server.
   NR = extra: mkWith ({ root = ./repo-roles; primitives = rolePrims; } // extra) "en";
   nasToo = NR { spec.hosts.nas = { users = [ ]; use = [ "watch" ]; take.watch = "server"; }; };
@@ -929,6 +936,17 @@ let
     { name = "roles: the values read, with a role source"; ok = let v = rolesGraph.hosts.media-box.values.viewer; in
         v.server.value == "laptop" && v.port.value == 9000 && (lib.findFirst (x: x.wins) null v.port.layers).source.kind == "role"; }
     { name = "roles: the part is in the tree with kind role"; ok = lib.any (n: n.name == "watch/server" && n.kind == "role") rolesGraph.hosts.laptop.tree; }
+    { name = "roles: each host's take as written, a string read as one role";
+      ok = rolesGraph.hosts.laptop.take == { watch = [ "server" "viewer" ]; } && rolesGraph.hosts.desktop.take == { watch = [ "viewer" ]; }
+        && rolesGraph.hosts.media-box.take == { }; }
+    { name = "roles: a take the host does not hold is in take, not in roles (its part is cut)";
+      ok = let d = cutTake.diagnose (cutTake.load "desktop"); g = cutTake.graph [ "desktop" ]; in
+        g.hosts.desktop.take == { watch = [ "viewer" ]; } && g.hosts.desktop.roles == [ ] && d.warnings != [ ]; }
+    { name = "roles × nix: nix_spec has a host's take and a set's description, when Nix gives them";
+      ok = let g = NO.graph [ "nas" "tv" ]; in
+        g.nix_spec."hosts/nas/host.toml".take == { watch = [ "server" ]; } && g.hosts.nas.take == { watch = [ "server" ]; }
+        && !(g.nix_spec."sets/watch.toml" ? description)
+        && (NO2.graph [ "tv" ]).nix_spec."sets/watch.toml".description == "Watch, from Nix."; }
     { name = "roles: NixOS modules get the values (no recursion between hosts)";
       ok = (evalHost "media-box").out == "laptop:9000" && (evalHost "desktop").out == "laptop:9000"
         && (evalHost "laptop").served == "port 9000 for desktop,laptop" && (evalHost "desktop").served == "off"; }

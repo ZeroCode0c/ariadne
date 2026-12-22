@@ -93,6 +93,13 @@ values: kind `legacy`; tree node kind `role`; layer source kinds `nix` and `role
 may be null (a value from an inline Nix spec). Nothing was removed or renamed: the
 number changed because readers of 1 cannot know the new kinds and sources.
 
+**Within 2, for editing sets and roles** (the `spec` ops `take`/`untake`, `describe`):
+per host `take`, what its spec takes as written (TOML and Nix together), `{set: [role…]}`
+with a string read as one role, whether or not the host holds it (`roles` is what it
+holds: the difference is a take its tree does not reach, or of an unknown set or role);
+`nix_spec` entries gain `take` (a host's, the same shape) and `description` (a set's),
+only when the Nix spec gives them.
+
 ```json
 {
   "schema": 2,
@@ -125,7 +132,7 @@ number changed because readers of 1 cannot know the new kinds and sources.
     "spec_files": {"toml": "hosts/desktop/host.toml", "nix": "hosts.desktop"},
     "errors": [{"code": "scope", "file": "hosts/desktop/host.toml", "message": "error[scope]: …"}],
     "warnings": [{"file": "…", "message": "…"}],
-    "users": ["alice"], "use": ["studio"], "off": ["tui/aliases"],
+    "users": ["alice"], "use": ["studio"], "off": ["tui/aliases"], "take": {"studio": ["server"]},
     "active": ["engine", "tui"],
     "tree": [{"name": "studio", "kind": "set", "via": ["studio"], "file": "hosts/desktop/host.toml", "on": false}],
     "cuts": [{"node": "tui/aliases", "via": ["studio", "base", "tui", "tui/aliases"], "file": "hosts/desktop/host.toml", "by": "hosts/desktop/host.toml"}],
@@ -192,10 +199,13 @@ user brings through their own `use`, even when the host brings them too.
   file that exists (else null) and the Nix attribute that defines it (else null).
   `nix_spec` holds, by the TOML path of each file, what the Nix spec gives it (only
   what passes its checks): `attr`, `path`, `line`, `use`, `off`, `values` (and
-  `users` for a host); `{}` without a Nix spec.
+  `users` and `take` for a host, `description` for a set, when it gives them); `{}`
+  without a Nix spec.
 - `roles` (top level): who holds each role of each set, over every host with a host
   file or a Nix entry (not only the ones the graph was asked for). Per host, `roles`: the roles it
-  holds. Per set, `roles`: its declared roles (`many`, `description`, `use`, `values`,
+  holds; `take`: the roles its spec takes, `{set: [role…]}` in the order written (a take
+  it does not hold, because its tree does not reach the part or the set or role is
+  unknown, is in `take` and not in `roles`; the compiler warns or errs for it). Per set, `roles`: its declared roles (`many`, `description`, `use`, `values`,
   `from`), and `from`: what its common part reads, `{primitive: {slot: {role, slot}}}`.
 - `suggestions[].code` ∈ `drop_member` (everyone who uses the set cuts that
   node in their own file — a cut made by the set itself or by a set inside it does
@@ -237,13 +247,23 @@ A user-scope slot needs `--user` unless the machine hosts exactly one user.
 | `add` / `remove` | `P.S ITEM` | adds / removes ITEM in the file's own list; only for list slots. `remove` of an item that comes from elsewhere is refused (`graph_noop`), pointing at `explain` |
 | `attach` / `detach` | `NODE` | adds / removes NODE (a set or a primitive) in the top-level `use` list; `attach` of a node a primitive owns is `graph_owned_in_use` (attach its origin), `detach` of one is allowed |
 | `off` / `on` | `NODE` | adds / removes NODE (any node, at any depth) in the top-level `off` list; a user may not cut a host-level node (`graph_wrong_scope`) |
+| `new-set` | `[DESCRIPTION]` | creates the file of `set:S`: empty, or `description = DESCRIPTION` (an empty DESCRIPTION is none) |
+| `rm-set` | — | deletes the file of `set:S`; refused while anything uses, cuts or takes the set |
+| `describe` | `TEXT` | `description = TEXT` in the file of `set:S`; an empty TEXT removes the key |
+| `take` / `untake` | `SET ROLE` | adds / removes ROLE in `[take] SET` of `host:H`'s file: one role is written `SET = "ROLE"`, several a list (`SET = ["server", "viewer"]`, in the order taken); removing the last drops the key (and `[take]` if nothing is left in it) |
+
+`new-set`, `rm-set` and `describe` take only a `set:S` target, `take` and `untake` only
+`host:H` (roles belong to machines, §2.7); any other target is `graph_bad_target`.
 
 The CLI writes only TOML. An edit of what the Nix spec decides for the same file
 (`nix_spec`) is refused with `graph_from_nix`, naming the attribute and where it is
 written: `set` of a `single` slot Nix gives, `unset` of a slot only Nix gives, `add`
 of an item Nix already lists, `remove` of an item only Nix lists, `attach`/`off` of a
-name Nix already lists and `detach`/`on` of one only Nix lists. What joins it stays
-writable: new items of a `union` slot or list, `set` of a `union` slot, other slots.
+name Nix already lists and `detach`/`on` of one only Nix lists, `describe` of a set whose
+Nix entry gives a `description`, `take` of a role the Nix entry already takes and `untake`
+of one only it takes, and `rm-set` of a set the Nix spec defines at all (removing the
+TOML file would not remove the set). What joins it stays writable: new items of a
+`union` slot or list, `set` of a `union` slot, other slots, other roles.
 
 Before writing: the target must exist (`graph_unknown_host`, a user must be
 hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
@@ -251,8 +271,54 @@ hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
 `attach`, `detach`, `off` and `on` need an existing node, and a set may not use itself. An edit that would change
 nothing is `graph_noop` (with `--idempotent`, status `already`: below).
 
+**Sets and roles.** A set *exists* when the graph has it (from a TOML file, the Nix spec
+or both) or, in a batch, when an earlier edit created its file; one an earlier edit
+removed does not. The other ops keep their old rule for `set:S` targets: they write the
+file whether or not the set exists, so an `attach set:S x` still creates `sets/S.toml`;
+`new-set` is the explicit way, and the one `ops` and `spec replay` can follow (§1.6).
+
+- `new-set set:S [DESCRIPTION]`: S must be a name the compiler takes for a set: not
+  empty, not `.` or `..`, without `/`, `\` or a control character, and not a reserved
+  word (`users`, `use`, `off`, `description`, `host`, `on`, `take`, `roles`, `from`):
+  `graph_bad_name`. Nor the name of a primitive (`graph_name_taken`): nodes share one
+  namespace (DESIGN §4); hosts and users are not nodes, so a set may be called like one.
+  A set that exists already is `graph_noop` (`already`) when DESCRIPTION is not given or
+  is its description, and `graph_set_exists` when it has another (change it with
+  `describe`). The file is new, so it is registered with `git add --intent-to-add`; with
+  no description it is empty (an empty set, which is valid). A name that is not a bare
+  TOML key (`[A-Za-z0-9_-]+`) makes a set the editor cannot `take` (below).
+- `rm-set set:S`: a set that does not exist is `graph_noop` (`already`). It is
+  `graph_set_in_use` while any spec file but its own uses S (`use`, or a role's `use` in
+  another set), cuts S or one of its parts (`off` naming `S` or `S/ROLE`; a dangling cut
+  is refused too, not cleaned up), or takes one of its roles (`[take] S`), in TOML on disk
+  (every host, user and set file, also of hosts the flake does not build) or in the Nix
+  spec. `error.used_in` lists them, `[{"file", "key", "name"}]` sorted by file and key
+  (`key` is `use`, `off`, `take` or `roles.ROLE.use`; `name` what it names; an entry from
+  the Nix spec also has `attr`), so a front end can offer the edits that free it
+  (`detach`, `on`, `untake`, in the files listed). The file is deleted from the working
+  tree (left in Git's index: Git shows it deleted, the flake no longer sees it); results
+  say `"deleted": true`.
+- `describe set:S TEXT`: S must exist (`graph_unknown_set`). `already` (with
+  `--idempotent`) when the file says TEXT already, or has no description and TEXT is
+  empty; as with `set`, without the flag the same text is written again (`changed`).
+- `take host:H SET ROLE`: SET must exist (`graph_unknown_set`) and declare ROLE
+  (`graph_unknown_role`, listing its roles), and the host must be able to hold it: its
+  tree, after the edits before it in a batch, reaches SET and does not cut `SET/ROLE`
+  (`graph_role_unreached`: attach the set first, or `on` the cut). That is judged with
+  the Python model of reachability the scope warning uses (`scope_heuristic.py`, which
+  follows the compiler's walk), since a take it does not reach is only a warning for the
+  compiler (`dead_take`); the evaluation after writing still guards everything else
+  (`role_ambiguous` when another host holds a single role, say). Taking a role the file
+  takes already is `graph_noop` (`already`).
+- `untake host:H SET ROLE` checks no names, so it can clean up a take whose set or role
+  is gone; a role the file does not take is `graph_noop` (`already`).
+- SET (in `[take]`) must be a bare key for the editor (§1.5): `graph_cannot_edit`
+  otherwise.
+
 Without `--yes` nothing is written: the unified diff is printed (`--json`:
-`{"schema":2,"op","file","created","diff","status","old_sha256","sha256","base","written":false,…}`).
+`{"schema":2,"op","file","created","deleted","diff","status","old_sha256","sha256","base","written":false,…}`;
+`deleted` is true only for `rm-set`, whose `sha256` is then null and whose diff removes
+every line).
 With `--yes`, under the repository's lock (below): the graph is evaluated, the
 file is read and the edit planned, the file is written atomically (a new file, and
 its directories, are created and registered with `git add --intent-to-add`, since a
@@ -310,7 +376,9 @@ expected with two hashes: `graph_bad_expect`. Without `--yes` it is checked too.
 already listed, `detach`/`on` of one not listed, `add` of an item in the file's
 list, `remove` of one not in it, `unset` of a slot the file does not give, and
 `set` of a slot the file already gives that value (the same TOML value: `true` is
-not `1`). An `already` edit exits 0, writes nothing and does not evaluate again
+not `1`), `new-set` of a set that exists (with no DESCRIPTION, or the one it has),
+`rm-set` of one that does not, `describe` to the text the file has, `take` of a role the
+file takes and `untake` of one it does not. An `already` edit exits 0, writes nothing and does not evaluate again
 (`created` is false: a missing file stays missing). The other checks (unknown names,
 scope, Nix, `graph_owned_in_use`) still fail. Without the flag nothing changes
 (`set` to the value it has still writes the same bytes, status `changed`).
@@ -344,12 +412,17 @@ checkout (what the caller read). The result's `new_errors`, `fixed_errors` and
 other keys, such as a `label`, are ignored), or an object
 `{"edits": [...], "expect": {"PATH": "SHA256" or null}}` (null or `"absent"`: must
 not exist), whose `expect` joins `--expect` (the same path with two hashes:
-`graph_batch_invalid`, index null; a bad `expect`: the same). `op` is one of the eight above and `args` are its arguments as strings,
+`graph_batch_invalid`, index null; a bad `expect`: the same). `op` is one of the thirteen above and `args` are its arguments as strings,
 exactly as on the command line (`set`: `["P.S", "VALUE"]` with VALUE a TOML
 literal; `unset`: `["P.S"]`; `add`/`remove`: `["P.S", "ITEM"]`; `attach`,
-`detach`, `off`, `on`: `["NODE"]`). The edits are planned in order, each on the
+`detach`, `off`, `on`: `["NODE"]`; `new-set`: `[]` or `["DESCRIPTION"]`; `rm-set`:
+`[]`; `describe`: `["TEXT"]`; `take`/`untake`: `["SET", "ROLE"]`). The edits are planned in order, each on the
 files as the edits before it left them (several may touch the same file), with
-the same checks as the single op. **Any edit that fails, including one that is a
+the same checks as the single op: a set an earlier edit created can be attached,
+described or detached, `rm-set` sees only the uses the earlier edits left (a batch can
+detach a set everywhere and remove it), and `take` sees the attaches before it. So one
+batch can create, wire and delete sets; an error carries the single op's fields
+(`used_in`, say) beside `index`. **Any edit that fails, including one that is a
 noop given the earlier ones** (say, the same `add` twice), fails the whole batch:
 nothing is written and the command exits 2 with
 `{"schema":2,"op":"batch","error":{"code","message","index"}}`, `index` being
@@ -368,11 +441,12 @@ machine has an error it did not have before, every file is put back byte for
 byte, new files are unregistered and removed with the directories made for them,
 and the command exits 1; the single op's rules for foreign writers, `--expect`
 and `--base` apply to every file. Output:
-`{"schema":2,"op":"batch","count":N,"files":[{"file","created","diff","old_sha256","sha256"}],
+`{"schema":2,"op":"batch","count":N,"files":[{"file","created","deleted","diff","old_sha256","sha256"}],
 "statuses":[…],"base","written","reverted","failure","new_errors","fixed_errors","new_warnings","warnings","ops"}`, one
 entry and one unified diff per file in the order the batch first touches them,
 covering all of its changes; a file whose edits cancel out is not listed (and not
-written). `statuses` has one entry per edit, in order: `"changed"`, or `"already"`
+written): `new-set S` then `rm-set S`, say, or `rm-set` then `new-set` that gives the
+same bytes. `deleted` is true for a file the batch removes (its `sha256` null). `statuses` has one entry per edit, in order: `"changed"`, or `"already"`
 (only with `--idempotent`). An empty batch, or one whose edits all cancel out, writes nothing and
 does not evaluate again (`written: false`, `reverted: false`).
 
@@ -389,9 +463,14 @@ It is computed only for the **narrowing** ops on the two shared kinds of file:
 |---|---|
 | `set:S` | `off`, `detach`, `unset`, `remove` |
 | `user:U` (read on every host that has U) | `off`, `detach`, `unset`, `remove` |
+| `host:H` | `untake` (a role is read by other machines, §2.7: releasing one changes them) |
 
-`host:H` and `user:U@H` are one destination each and never warn; additive ops
-(`set`, `add`, `attach`, `on`) never warn.
+`host:H` and `user:U@H` are one destination each and never warn otherwise; additive ops
+(`set`, `add`, `attach`, `on`, `new-set`, `take`) and `describe` (no destination reads a
+description) never warn. `rm-set` never warns either: it is refused while anything uses,
+cuts or takes the set, so on its own it changes no destination (and costs no
+evaluation); the edits that free the set (`detach` on `set:T` or `user:U`, `untake`) are
+the ones that warn where they reach further.
 
 **Computed by the compiler.** "Changes" is never guessed: Ariadne evaluates the graph
 with the edit applied and compares it with the graph the edit was planned on, with the
@@ -409,7 +488,9 @@ broken build).
 affected destination's **own** file: `off NODE` there for `off`/`detach`, and for
 `unset`/`remove`, `set P.S VALUE` there with VALUE the TOML literal of the value the
 evaluated graph gives the slot (for a user-scope slot under `host:H`, one `set` per
-user on H whose value changes). A small Python model of reachability may only
+user on H whose value changes). `untake` has none (who holds a role is a fact about
+several machines, not one file's): each affected destination is `unmatched` with
+`unverified`. A small Python model of reachability may only
 **propose** cuts (and leave out one it knows would switch off more); every alternative
 listed has been **verified**: the graph evaluated with it changes that destination
 exactly as the edit does there (the same nodes on and off, values from and to, roles,
@@ -448,14 +529,14 @@ result, `[]` when there is none; a batch: one per edit, with its `index`):
 
 **Cost** (evaluations of the graph, each one `nix eval`, beyond the edit's own): one
 for the edit (none for a single `spec --yes` that was written: its check is that
-graph), then one per **round** of alternatives. Alternatives on different machines are
+graph), then one per **round** of alternatives (none for `untake`). Alternatives on different machines are
 verified in one round (an edit in a host's or a user@host's own file reaches only that
 machine); a machine with several alternatives (its host and a user on it) needs one
 round each, and one that holds a role (whose values other machines read) is verified
 alone. A round whose result cannot be attributed (it changes a machine outside the
 round, role holders or the sets) is evaluated again one alternative at a time. With
 `--here` there is at most one machine, so usually one round. Edits that are not
-narrowing ops on `set:S` or `user:U` cost nothing.
+narrowing ops of the table cost nothing.
 
 It is a warning: without `--yes` it comes with the diff, and `--yes` still writes (the
 caller decides; nixctl asks first); an edit that is undone has no warning. Who owns a
@@ -486,17 +567,26 @@ batch` reads plus `v`, so an op can be fed back to `spec batch` as it is.
 | Field | Canonical form |
 |---|---|
 | `v` | `1`, the op format's version. A reader refuses any other (`ops_version`); a new version is a new number, never a change of meaning within one. |
-| `op` | one of the eight ops of §1.4 |
+| `op` | one of the thirteen ops of §1.4 |
 | `target` | `host:H`, `user:U`, `user:U@H` or `set:S`, as `spec` parses it (§1.4) |
-| `args` | as in a batch: `set` `["P.S", VALUE]`, `unset` `["P.S"]`, `add`/`remove` `["P.S", ITEM]`, `attach`/`detach`/`off`/`on` `["NODE"]` |
+| `args` | as in a batch: `set` `["P.S", VALUE]`, `unset` `["P.S"]`, `add`/`remove` `["P.S", ITEM]`, `attach`/`detach`/`off`/`on` `["NODE"]`, `new-set` `[]` or `[DESCRIPTION]`, `rm-set` `[]`, `describe` `[TEXT]`, `take`/`untake` `[SET, ROLE]` |
 
-`P.S` is two bare keys. ITEM and NODE stay the strings given (`add … 3` adds the
-string `"3"`, as `spec` does). VALUE is read as `spec` reads it (a TOML literal, else a
+`P.S` is two bare keys. ITEM, NODE, TEXT, SET and ROLE stay the strings given (`add … 3`
+adds the string `"3"`, as `spec` does); NODE, SET and ROLE may not be empty. An empty
+DESCRIPTION is no description: `new-set` with `[""]` is `[]`, one spelling.
+
+**The vocabulary grows within version 1.** `new-set`, `rm-set`, `describe`, `take` and
+`untake` came after the first eight ops and kept `v: 1`: they only add names, and no op
+changed meaning. A reader that does not know an op refuses it as `ops_invalid` (as it
+refuses any malformed trailer), so a commit that carries one is `manual` for it (§1.6
+`ops`): the tool moving it carries the diff instead, which is always safe, and nothing
+is misread. A change of meaning, or of an existing op's arguments, would be version 2. VALUE is read as `spec` reads it (a TOML literal, else a
 plain string) and written back as the one TOML literal the editor (§1.5) writes for
 it: `fast`, `"fast"` and `'fast'` → `"fast"`; `[ 1,2 ]` → `[1, 2]`; `1.50` → `1.5`.
 Parsing the canonical literal gives the same value, and canonicalizing it again
 changes nothing. Values that are not booleans, numbers, strings or lists of them
 (inline tables, dates) are refused (`ops_invalid`), as `spec` refuses to write them.
+Whether a set name or a role exists is the graph's question (`spec`), not the format's.
 
 The **compact JSON** of an op is its keys in the order `v`, `op`, `target`, `args`,
 no spaces (`separators=(",", ":")`), non-ASCII kept: always the same bytes, one line.
@@ -527,12 +617,26 @@ backslash in a name resolves to no file (`ops_invalid` when read from a trailer)
 **Applying an op** to the text of its file (`ops.apply`) is what `spec` does to that
 file, through the same editor, without the graph: no check of names, scopes or the
 Nix spec, only of the file. Status `applied`, or `already` when the file has the
-op's effect already (where `spec` says `graph_noop`; for `set`, an equal value, and
-the line is still rewritten as `spec` rewrites it). A file that cannot take it:
+op's effect already (where `spec` says `graph_noop`; for `set` and `describe`, an equal
+value, and the line is still rewritten as `spec` rewrites it). A file that cannot take it:
 `ops_bad_file` (not TOML), `ops_not_a_list` (`add`/`remove`/`attach`/… on a value
-that is not a list), `ops_cannot_edit` (§1.5 refuses). Applied in order to a set of
-files, an absent file starts empty and stays absent if it ends empty, as `spec batch`
-writes no file whose edits cancel out.
+that is not a list; `take`/`untake` on a `[take]` entry that is neither a string nor a
+list of strings), `ops_cannot_edit` (§1.5 refuses: an inline `take = {…}`, a set name
+that is not a bare key), `ops_set_exists` (`new-set` with a DESCRIPTION on a file that
+has another one). The new ops:
+
+- `new-set`: an absent file becomes `""`, or `description = "…"\n`; a file that exists
+  (empty included) is `already` when there is no DESCRIPTION or it is the file's.
+- `rm-set`: the file goes (its text is null); `already` when it is absent.
+- `describe`: the top-level `description`, like `set` of a key; an empty TEXT removes it.
+- `take`/`untake`: `[take] SET` read as a list of roles (a string is one role); `take`
+  appends ROLE, `untake` removes it, and the result is written back in one shape: one
+  role a string, several a list, none no key.
+
+Applied in order to a set of files, an absent file starts empty and stays absent if it
+ends empty, as `spec batch` writes no file whose edits cancel out, unless `new-set` made
+it (an empty set file is a file; `ops.apply_all` keeps it); after `rm-set` it is absent
+again, and a later op on it starts over by that same rule.
 
 **`ariadne ops REV [--json]`** and **`ariadne ops REV1..REV2 [--json]`** read Git only
 (the flake's repository; the flake may be a subdirectory of it). REV is any commit;
@@ -568,7 +672,11 @@ one per line. Errors (`--json`: the document of §1): `ops_not_a_repo`,
 
 **Commutation.** `ops.commutes(a, b)` → `independent` | `same` | `clash`, from each
 op's **key**: `(file, "P.S")` for `set`, `unset`, `add`, `remove`; `(file, "use")`
-for `attach`, `detach`; `(file, "off")` for `off`, `on`.
+for `attach`, `detach`; `(file, "off")` for `off`, `on`; `(file, "description")` for
+`describe`; `(file, "take.SET")` for `take`, `untake`; and `(file, "*")`, the file itself,
+for `new-set` and `rm-set`. The rows below the line are those of the newer ops; they also
+look at the set an op **names** (an `attach`/`detach`/`off`/`on` of `S` or `S/ROLE`, a
+`take`/`untake` of `S`), since whether a set exists is part of what an op needs.
 
 | `a` and `b` | Result |
 |---|---|
@@ -579,6 +687,15 @@ for `attach`, `detach`; `(file, "off")` for `off`, `on`.
 | `set S a` vs `set S b` (canonical literals differ: `1` vs `1.0` too) | `clash` |
 | `set` vs `unset` of the same slot | `clash` |
 | `set` or `unset` vs `add`/`remove` on the same slot (a whole list against one item, `union` slots included) | `clash` |
+| `take S R` vs `take S R`, `untake` twice; `describe` twice with the same TEXT | `same` |
+| `take S R` vs `untake S R`; `describe a` vs `describe b` | `clash` |
+| `take`/`untake` of different roles, or of another set's | `independent` |
+| `new-set S` twice with the same arguments; `rm-set S` twice | `same` |
+| `new-set S` vs `rm-set S`; `new-set S` twice with different arguments | `clash` |
+| `new-set S` or `rm-set S` vs any other op on `sets/S.toml` | `clash` |
+| `rm-set S` vs an op in another file that names `S` | `clash` |
+| `new-set S` vs an op in another file that names `S` | `independent`, but the op **needs** it (below) |
+| `new-set`/`rm-set` vs an op that neither is on `sets/S.toml` nor names `S` | `independent` |
 
 - `independent`: in either order both take effect, neither becomes `already`, and
   the files end with the **same data**. The text is byte-identical too except where
@@ -594,13 +711,19 @@ for `attach`, `detach`; `(file, "off")` for `off`, `on`.
   same slot, or a set vs a host, are different files and so `independent`, even
   though on that machine the nearer layer decides the value (§2.3). Whether the
   combined result is what a person wants is the graph's question (`explain`), not
-  this one.
+  this one. The one exception is a set's existence: `rm-set S` clashes with an op that
+  names S anywhere (one of them is refused in one of the orders), and an op that names S
+  **needs** a `new-set S`: `ops.needs(a, b)` is true when `b` is `new-set S` and `a`
+  names S or edits `sets/S.toml`. For the files they are independent (either order gives
+  the same files), so the property above holds; `spec replay` uses `needs` to hold back
+  an op whose set a held-back `new-set` would create (§1.9).
 
 Replaying local ops onto another revision with these rules is `spec replay` (§1.9).
 
 **`ariadne ops commutes [--json]`** reads a JSON array of two ops on stdin (`v` may
 be left out; batch entries are ops) and prints the result, or with `--json`
-`{"schema":2,"op":"commutes","version":1,"result","ops":[a,b],"keys":[[file,key],[file,key]]}`.
+`{"schema":2,"op":"commutes","version":1,"result","ops":[a,b],"keys":[[file,key],[file,key]],"needs":[bool,bool]}`
+(`needs[0]`: the first needs the second; `needs[1]`: the other way round).
 Bad input: `ops_invalid` / `ops_version`, exit 2.
 
 **Inferring ops (`ariadne ops infer [--base REV] [--staged] [PATH…] [--json]`).** Most
@@ -640,21 +763,28 @@ a tool that commits (nixctl) can put them in trailers. It reads Git and the file
 
 | `code` | The change |
 |---|---|
-| `deleted` | the file is gone (no op removes a file) |
+| `deleted` | a host or user file is gone (only `rm-set` removes a file, a set's) |
 | `bad_file` | a side is not UTF-8 TOML |
 | `no_target` | no target has this file |
-| `frame` | a frame key other than `use`/`off` changed (`users`, `description`, `take`, `roles`, `from`…) |
+| `frame` | a frame key no op writes changed: `users`, `roles`, `from`, a `description` outside a set file, a `take` outside a host file… |
 | `shape` | a change ops cannot write: `use`/`off` not a list of strings, a top-level key that is neither a frame key nor a table, a nested or inline table, a value that is not a boolean, number, string or list of them (a date), a quoted key |
 | `reorder` | a list kept its items in another order, or (`use`/`off`) its new order cannot be reached by appending and removing |
 | `cannot_apply` | an inferred op cannot be applied to REV's file (`ops_cannot_edit`…) |
-| `data` | replaying gives other data: an explicit empty `use = []`/`off = []`, an empty new file |
+| `data` | replaying gives other data: an explicit empty `use = []`/`off = []`, an empty new host or user file, `description = ""` (an empty TEXT removes the key) |
 | `format` | replaying gives the same data but other bytes: comments, spacing, blank lines, the order of keys or tables, a multi-line list rewritten |
 
-- **How a file's ops are found** (from the data of both sides, `tomllib`): `use` items
-  added → `attach`, removed → `detach`; `off` added → `off`, removed → `on` (these two
-  keys in the order the after file has them; in each list the additions first, so a
-  list never empties on the way). Then each primitive table: first those
-  the after file drops, then the after file's tables in its order, each slot in its
+- **How a file's ops are found** (from the data of both sides, `tomllib`): a set file
+  that is new starts with `new-set S`, with its `description` when that is the file's
+  first key (otherwise the description comes as a `describe` at its place); a set file
+  that is gone is `rm-set S` alone, which is exact. Then `use` items
+  added → `attach`, removed → `detach`; `off` added → `off`, removed → `on`; in a set
+  file, a `description` added or changed → `describe S TEXT`, removed → `describe S ""`
+  (these three keys in the order the after file has them; in each list the additions
+  first, so a list never empties on the way). Then each table: first those the after
+  file drops, then the after file's tables in its order. A host file's `[take]` gives,
+  per set in its order, `take` for each role gained and then `untake` for each lost
+  (roles as lists, a string being one; exact when the after file writes each entry in
+  the one shape `take` writes, else `format`). A primitive table, each slot in its
   order: a value removed → `unset` (after the table's other edits, so the table keeps
   its place); a list of strings that only gained or lost items, the gained ones at the
   end in order → `add` each, then `remove` each (items commute where a whole value does
@@ -773,6 +903,8 @@ everything it owns without keeping a list of its own:
 ```json
 {"schema": 2, "version": "0.1.0",
  "commands": ["graph", "check", "explain", "spec", "ops", "diff", "commands"],
+ "spec_ops": ["set", "unset", "add", "remove", "attach", "detach", "off", "on",
+              "new-set", "rm-set", "describe", "take", "untake"],
  "cache": {"graph": "/…/.cache/ariadne/graph.json", "rev": "/…/.cache/ariadne/rev/2"}}
 ```
 
@@ -782,6 +914,10 @@ everything it owns without keeping a list of its own:
   informative only.
 - `commands`: every subcommand, in the order of the CLI's help, `commands` included.
   Without `--json`, one per line.
+- `spec_ops`: the edit ops `spec` and `spec batch` take (§1.4), which are also the ops of
+  §1.6, in that order. Within one schema the list only grows, so a front end tells what
+  this Ariadne can edit by looking here (a viewer offers "new collection" only when
+  `new-set` is listed) instead of comparing versions.
 - `cache`: absolute paths, from `$XDG_CACHE_HOME` as this process sees it: `graph`, the
   watchable graph cache (§1.1); `rev`, the per-revision cache of `diff` (§1.7). This
   command creates neither.
@@ -824,12 +960,15 @@ step), and gets one **status**, the first that holds:
 | Status | When | Applied |
 |---|---|---|
 | `already` | the files already have its effect (the `--idempotent` rule of §1.4) | no: nothing to do |
-| `clash` | it clashes (`ops.commutes`, §1.6) with an op of `upstream`, or is not `independent` of an earlier local op that was not applied (`clash` or `precondition`) | no: it is **pending** |
-| `precondition` | `spec` refuses it at REV: the target, the slot or the node is gone, the scope, the Nix spec, or the file cannot take it (`error`: the code and message `spec` gives, such as `graph_unknown_host`, `graph_unknown_slot`, `graph_unknown_node`, `graph_cannot_edit`) | no |
+| `clash` | it clashes (`ops.commutes`, §1.6) with an op of `upstream`, or is not `independent` of an earlier local op that was not applied (`clash` or `precondition`), or **needs** one (`ops.needs`: a held-back `new-set S` and an op that names S) | no: it is **pending** |
+| `precondition` | `spec` refuses it at REV: the target, the slot or the node is gone, the scope, the Nix spec, or the file cannot take it (`error`: the code and message `spec` gives, such as `graph_unknown_host`, `graph_unknown_slot`, `graph_unknown_node`, `graph_cannot_edit`; for the set ops `graph_set_exists`, `graph_set_in_use`, `graph_unknown_set`, `graph_unknown_role`, `graph_role_unreached`) | no |
 | `applied` | otherwise | yes |
 
 An op that is not applied blocks no other, except the later local ops that depend on it
-(moving them before it would change their order). Local ops that commute with every
+(moving them before it would change their order, or they need the set it creates: a
+local `new-set S` held back holds the `attach host:H S` and the `take host:H S R` that
+follow it). A `new-set S` that upstream made the same way is `already` at REV and holds
+nothing; one upstream made with another description is a clash. Local ops that commute with every
 upstream op give, replayed over REV, files with the **same data** as applying them
 before upstream (the text may differ only where a new line lands, §1.6), and replaying
 the result again changes no data.
@@ -867,7 +1006,7 @@ Output (`--json`):
     "error": {"code": "graph_unknown_host", "message": "…"}}],
  "statuses": ["applied", "clash", "precondition"],
  "pending": [{"v":1,"op":"unset","target":"host:laptop","args":["engine.access"]}],
- "files": [{"file": "sets/studio.toml", "created": false, "diff": "…", "old_sha256": "…", "sha256": "…"}],
+ "files": [{"file": "sets/studio.toml", "created": false, "deleted": false, "diff": "…", "old_sha256": "…", "sha256": "…"}],
  "checked": true, "written": false, "reverted": false, "failure": null,
  "new_errors": [], "fixed_errors": 0, "new_warnings": [],
  "ops": [{"v":1,"op":"add","target":"set:studio","args":["engine.extra","inkscape"]}]}

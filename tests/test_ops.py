@@ -169,6 +169,13 @@ def _random_edit(rnd):
     target = rnd.choice(targets)
     if name in ("attach", "detach", "off", "on"):
         return name, target, {"name": rnd.choice(nodes_)}
+    if name in ("new-set", "describe"):  # the set ops (their target kind is checked by both)
+        key = "description" if name == "new-set" else "text"
+        return name, rnd.choice(targets[4:] + ["set:fresh"]), {key: rnd.choice(["", "Tools.", "Tools for the studio."])}
+    if name == "rm-set":
+        return name, rnd.choice(targets[4:] + ["set:fresh"]), {}
+    if name in ("take", "untake"):
+        return name, rnd.choice(targets[:2]), {"set": rnd.choice(["studio", "old"]), "role": "server"}
     slot = rnd.choice(slots)
     if name == "set":
         return name, target, {"slot": slot, "value": rnd.choice(["true", "3", "x", '["gimp"]', '["a", "b"]'])}
@@ -183,7 +190,7 @@ def test_apply_is_what_spec_writes(repo):  # noqa: F811
     for _ in range(600):
         name, target, args = _random_edit(rnd)
         ref, value = graph.op_value(name, {k: v for k, v in args.items()})
-        o = ops.canonical(name, target, args)
+        o = ops.canonical(name, target, {k: v for k, v in args.items() if v != "" or name != "new-set"})
         path = ops.target_file(o["target"])
         full = repo / path
         old = full.read_text() if full.exists() else None
@@ -196,7 +203,7 @@ def test_apply_is_what_spec_writes(repo):  # noqa: F811
         assert want["path"] == path
         new, status = ops.apply(old, o)
         assert new == want["new"], (name, target, args)
-        assert status == "applied" or name == "set"
+        assert status == "applied" or name in ("set", "describe")
         agreed += 1
     assert agreed > 60
 
@@ -259,7 +266,7 @@ def test_ops_commutes_on_the_command_line(monkeypatch):
     code, doc = as_json("ops", "commutes")
     assert code == 0
     assert doc == {"schema": 2, "op": "commutes", "version": 1, "result": "clash",
-                   "ops": [{"v": 1, **a}, b], "keys": [["hosts/h/host.toml", "p.a"]] * 2}
+                   "ops": [{"v": 1, **a}, b], "keys": [["hosts/h/host.toml", "p.a"]] * 2, "needs": [False, False]}
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps([a, {**a, "args": ["p.a", "y"]}])))
     assert ariadne("ops", "commutes") == (0, "independent\n")
     for bad in ("nope", "[1]", json.dumps([a, {**b, "v": 9}])):

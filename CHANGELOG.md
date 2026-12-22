@@ -8,6 +8,27 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Set and role ops for `spec`, `spec batch`, ops and `spec replay` (SPEC §1.4, §1.6):
+  `new-set set:S [DESCRIPTION]` (creates `sets/S.toml`, registered with
+  `--intent-to-add`; `graph_bad_name`, `graph_name_taken`, `graph_set_exists`),
+  `rm-set set:S` (deletes it; `graph_set_in_use` with `used_in` while any file uses,
+  cuts or takes it), `describe set:S TEXT` (an empty TEXT removes the description;
+  `graph_unknown_set`), `take`/`untake host:H SET ROLE` (`[take]`, one role a string,
+  several a list; `graph_unknown_role`, `graph_role_unreached`). A batch plans them on
+  the files the earlier edits left, so one batch can create, wire and delete sets.
+  Results and `files` entries gain `deleted`. The op format stays version 1 (the
+  vocabulary only grows: an older reader calls a commit with a new op manual).
+  `ops.commutes` gains the rows for them (a set's existence is a key; `rm-set S`
+  clashes with ops that name S), `ops.needs` (an op that names a set needs its
+  `new-set`; `ops commutes --json` says it in `needs`), and `spec replay` holds back an
+  op whose `new-set` was held back. `ops infer` infers them: a new set file starts with
+  `new-set`, a deleted one is `rm-set` (exact), `description` is `describe`, `[take]` is
+  `take`/`untake`. The scope warning looks at `untake` on `host:H` (other machines read
+  the role); `rm-set` never warns (it is refused while it could change anything).
+  `ariadne commands --json` gains `spec_ops`.
+- The graph (schema 2, additive): per host `take`, what its spec takes as written;
+  `nix_spec` entries gain `take` (hosts) and `description` (sets) when the Nix spec
+  gives them, so `spec` refuses to edit those in TOML (`graph_from_nix`).
 - `ariadne ops infer [--base REV] [--staged] [PATH…] [--json]` (SPEC §1.6): the ops of
   uncommitted spec changes (working tree, or the index with `--staged`; untracked,
   intent-to-add and deleted files included), per file `exact` when replaying them with

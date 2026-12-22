@@ -107,7 +107,7 @@ whose documents are fixed by the [contract](docs/SPEC.md).
 | `graph [HOST [PRIMITIVE]]`, `graph --sets` | the machines, what each has with every value and its source, the sets and who uses them |
 | `check` | errors and warnings per machine; exit 1 on any error |
 | `explain HOST P.S [--user U]` | one value and every layer that gives it, the winner marked |
-| `spec OP TARGET …` | edits the spec (`set`, `unset`, `add`, `remove`, `attach`, `detach`, `off`, `on`; `spec batch` for several); prints the diff, and with `--yes` writes it only if the flake still compiles |
+| `spec OP TARGET …` | edits the spec (`set`, `unset`, `add`, `remove`, `attach`, `detach`, `off`, `on`; sets and roles: `new-set`, `rm-set`, `describe`, `take`, `untake`; `spec batch` for several); prints the diff, and with `--yes` writes it only if the flake still compiles |
 | `ops REV`, `ops REV1..REV2`, `ops commutes`, `ops infer` | the edits recorded in commits, whether they reproduce each commit, whether two edits commute, and the edits of uncommitted changes |
 | `diff REV1 [REV2]`, `diff --graphs A B` | what a change does to each machine and user: nodes on and off, values with the layer on each side, roles, new and fixed errors |
 | `commands` | the subcommands and cache paths, for front ends that wrap Ariadne |

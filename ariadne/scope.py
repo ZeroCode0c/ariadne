@@ -10,7 +10,9 @@ targets never warn; `set:S` and `user:U` (its `user.toml`, read on every host th
 U) may.
 
 **When it fires.** `off`, `detach`, `unset` and `remove` (the narrowing ops) on
-`set:S` or `user:U`, when the results of two or more destinations change.
+`set:S` or `user:U`, and `untake` on `host:H` (other machines read the roles a host
+holds), when the results of two or more destinations change. `rm-set` never: it is
+refused while anything uses the set, so it changes no destination on its own.
 
 **Everything it reports comes from the compiler.** `affects` is computed by evaluating
 the graph with the edit applied (in a scratch checkout, never the caller's files) and
@@ -52,6 +54,7 @@ CODE = "graph_wide_effect"
 MESSAGE_KEY = "scope.graph_wide_effect"
 NARROWING = ("off", "detach", "unset", "remove")
 SHARED = ("set", "user")
+ROLE_NARROWING = ("untake",)  # on host:H: the machines that read its roles change too
 NOWHERE = Path("/nonexistent/ariadne-scope")  # plan_edit's repo when every text is given
 
 
@@ -61,8 +64,11 @@ def owners(doc, target: str) -> list[str]:
 
 
 def narrowing(op: str, target: str) -> bool:
-    """An edit the warning looks at: a narrowing op on `set:S` or `user:U`."""
+    """An edit the warning looks at: a narrowing op on `set:S` or `user:U`, or `untake`
+    on `host:H`."""
     kind, _, rest = target.partition(":")
+    if op in ROLE_NARROWING:
+        return kind == "host"
     return op in NARROWING and kind in SHARED and not (kind == "user" and "@" in rest)
 
 
@@ -154,15 +160,15 @@ def _top_level_moves(d: dict) -> bool:
 def _plan(before: dict, ops: list[dict], read) -> dict | None:
     """{path: new text} for `ops` planned in order on the scratch state (`read(path)`),
     with every check `spec batch` makes; None when `spec` would refuse one of them."""
-    from . import graph
+    from . import graph, ops as ops_
     texts: dict = {}
     try:
         for o in ops:
             kind, names = graph.parse_target(o["target"])
             path = graph.target_path(before, kind, names)
             if path not in texts:
-                texts[path] = read(path) or ""
-            ref, value = graph.op_value(o["op"], dict(zip(graph.OP_ARGS[o["op"]], o["args"])))
+                texts[path] = read(path)
+            ref, value = graph.op_value(o["op"], ops_.named_args(o["op"], o["args"]))
             e = graph.plan_edit(before, o["op"], o["target"], ref, value, repo=NOWHERE, texts=texts)
             texts[path] = e["new"]
     except AriadneError:
@@ -190,6 +196,8 @@ def _slot_after(after: dict, raw: str, ref: str) -> dict:
 def _propose(before, after, wide: dict, dest: str, raw: list[str], changes: dict):
     """(ops, None) or (None, reason): the edits in `dest`'s own files to verify."""
     name, args = wide["op"], wide["args"]
+    if name in ROLE_NARROWING:
+        return [], None  # who holds a role is a fact about several machines: no one file says it alone
     if name in ("off", "detach"):
         node = args[0]
         known = scope_heuristic.catalog_nodes(before)
@@ -362,7 +370,7 @@ class TreeEvaluator:
 
     def evaluate(self, texts: dict) -> dict | None:
         from . import graph
-        edits = [{"path": p, "new": v} for p, v in sorted(texts.items()) if v is not None]
+        edits = [{"path": p, "new": v} for p, v in sorted(texts.items())]
         self.count += 1
         saved, _ = graph._write_files(self.tree.repo, edits)
         try:

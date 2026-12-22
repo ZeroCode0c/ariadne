@@ -6,7 +6,7 @@ let
   inherit (self) files M fileOf setFile fileKindOf err warn format names arrow isNameList
     isUnion nameList catalog leaks validateCatalog conformanceReport checkFile checkSets
     nodesOf walk sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose
-    resolve setData mergeSources nixLayers roleSets roleView roleHostsWith;
+    resolve setData mergeSources nixLayers roleSets roleView roleHostsWith roleTakes;
 in
 {
   sourceDefault = { kind = "default"; };
@@ -255,6 +255,8 @@ in
         users = perUser;
         sets = cs.checked;
         roles = { inherit (roles) held holders; };
+        # What the host's spec takes as written, both sources (the graph's `take`).
+        take = roleTakes hostData;
         inherit kindOfNode;
         sources = merged.origins;
       };

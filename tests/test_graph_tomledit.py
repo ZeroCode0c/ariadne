@@ -1,4 +1,4 @@
-"""ariadne.tomledit (SPEC §15.5): edits keep comments and change exactly one thing.
+"""ariadne.tomledit (SPEC §1.5): edits keep comments and change exactly one thing.
 
 The property test is stateful: a model dict, random operations (seeded, so CI is
 deterministic) and, after every step, the file must parse to the model, keep every

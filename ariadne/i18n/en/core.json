@@ -1,0 +1,8 @@
+{
+  "_meta": {"name": "English"},
+  "core.description": "Ariadne: the configuration graph of a NixOS flake (what each machine is made of and why) and guarded edits of its spec.",
+  "core.opt_lang": "language of the messages (en, es…)",
+  "core.opt_flake": "the flake's root (default: $ARIADNE_FLAKE, else the nearest flake.nix from here up)",
+  "core.flake_not_found": "No flake.nix in {path}.",
+  "core.no_flake_here": "No flake.nix here or in any parent directory: pass --flake PATH or set {env}."
+}

@@ -1,7 +1,7 @@
 # Diseño del grafo de configuración
 
 Este documento explica **por qué** el grafo de configuración es como es. La SPEC
-(§15 y §16) dice qué hace cada comando y cada archivo; aquí está la filosofía que
+(§1 y §2) dice qué hace cada comando y cada archivo; aquí está la filosofía que
 debe seguir cualquier cambio. Si vas a tocar el compilador, añadir una primitiva,
 crear un conjunto o dibujar el atlas, léelo entero primero. Si algo de lo que
 quieres hacer contradice este documento, el cambio está mal planteado o este
@@ -276,7 +276,7 @@ máquinas → conjuntos → conjuntos incluidos → primitivas → fragmentos y 
 A veces se quiere ver un ecosistema entero, a veces una herramienta del
 ecosistema, a veces la configuración inmediata de esa herramienta. Es el mismo
 grafo a distintas profundidades. El atlas solo dibuja: lee el grafo que publica el
-compilador (`nixctl graph --json`) y edita mediante `nixctl spec`, que vuelve a
+compilador (`ariadne graph --json`) y edita mediante `ariadne spec`, que vuelve a
 compilar y deshace el cambio si rompe algo. Nunca escribe archivos por su cuenta ni
 decide valores.
 
@@ -362,7 +362,7 @@ Errores que este diseño existe para evitar:
 
 ## 10. Estado
 
-Implementado (SPEC §16): todo lo de §2 a §8, salvo lo que se lista abajo.
+Implementado (SPEC §2): todo lo de §2 a §8, salvo lo que se lista abajo.
 Primitivas con huecos y alcances; nodos propios (fragmentos y efectos) que
 cuelgan de su origen; `use` y `off` en máquinas, usuarios y conjuntos, con
 encendido por alcanzabilidad y cortes a cualquier profundidad; dependencias
@@ -370,11 +370,11 @@ encendido por alcanzabilidad y cortes a cualquier profundidad; dependencias
 sugerencias (nodo que todos cortan, conjunto sin usar); mitades que no ven la
 máquina ni el usuario; opciones de solo lectura; la comprobación de nombres; la
 conformidad de todo el repositorio con la deuda anotada; el grafo publicado y
-`nixctl graph|check|explain|spec`, con `spec off|on` para cortar y deshacer.
+`ariadne graph|check|explain|spec` (y `nixctl`, que lo envuelve), con `spec off|on` para cortar y deshacer.
 
 Pendiente:
 
-1. **El atlas** (§7): un modal que lee el grafo y edita con `nixctl spec`.
+1. **El atlas** (§7): un modal que lee el grafo y edita con `ariadne spec`.
 2. La sugerencia de mover un valor que todos repiten al conjunto (§6).
 3. **Migrar** lo que queda en la lista de pendientes, empezando por la deuda
    más alta.

@@ -1,4 +1,4 @@
-"""The Nix compiler (nix/compiler, SPEC §16): its messages live in the CLI's catalogs.
+"""The Nix compiler (nix/compiler, SPEC §2): its messages live in the CLI's catalogs.
 
 The compiler's own tests are Nix (nix/compiler/tests, `tools/test-compiler.sh`, the
 flake's `checks`); they run here too when `nix` is on PATH and can evaluate.

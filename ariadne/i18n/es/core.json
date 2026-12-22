@@ -1,0 +1,8 @@
+{
+  "_meta": {"name": "Español"},
+  "core.description": "Ariadne: el grafo de configuración de un flake de NixOS (de qué está hecha cada máquina y por qué) y edición protegida de su especificación.",
+  "core.opt_lang": "idioma de los mensajes (en, es…)",
+  "core.opt_flake": "la raíz del flake (por defecto: $ARIADNE_FLAKE, si no, el flake.nix más cercano de aquí hacia arriba)",
+  "core.flake_not_found": "No hay flake.nix en {path}.",
+  "core.no_flake_here": "No hay flake.nix aquí ni en ningún directorio padre: pasa --flake RUTA o define {env}."
+}

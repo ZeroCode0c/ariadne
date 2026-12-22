@@ -1,10 +1,11 @@
-"""Configuration graph (docs/SPEC.md §15): what each machine is made of, why, and edits.
+"""Configuration graph (docs/SPEC.md §1): what each machine is made of, why, and edits.
 
-The flake publishes the graph as `nixctl.graph` (schema 1): a catalog of primitives with
-their slots, the sets (named groups of values), and per host every slot's value with
-the layers that produced it. nixctl reads it, shows it at any depth, explains a value,
-and edits the spec files (TOML) behind it, keeping an edit only if the flake still
-compiles afterwards. Nothing is applied: that stays `nixctl run apply`.
+The flake publishes the graph as `ariadne.graph` (or, from before Ariadne had its own
+name, `nixctl.graph`), schema 1: a catalog of primitives with their slots, the sets
+(named groups of values), and per host every slot's value with the layers that produced
+it. Ariadne reads it, shows it at any depth, explains a value, and edits the spec files
+(TOML) behind it, keeping an edit only if the flake still compiles afterwards. Nothing
+is applied: rebuilding stays with whoever manages the machines.
 """
 
 from __future__ import annotations
@@ -17,12 +18,14 @@ import tomllib
 from pathlib import Path
 
 from . import tomledit
-from .common import Lock, NixctlError, emit, load_config, paths, run, t
+from .core import AriadneError, Lock, emit, load_config, paths, run, t
 
-ATTR = "nixctl.graph"
+# The flake output with the graph, in order: Ariadne's own, then the one nixctl named.
+ATTRS = ("ariadne.graph", "nixctl.graph")
+ATTR = ATTRS[0]
 EVAL_TIMEOUT = 180
 KINDS = ("host", "user", "user@host", "set")
-USE_KEY, OFF_KEY = "use", "off"  # frame keys: what a file uses, and what it cuts (SPEC §16.2)
+USE_KEY, OFF_KEY = "use", "off"  # frame keys: what a file uses, and what it cuts (SPEC §2.2)
 
 
 # --- reading -----------------------------------------------------------------------
@@ -33,20 +36,23 @@ def _tail(text: str, n: int = 1500) -> str:
 
 
 def load(config) -> dict:
-    """Evaluate the flake's graph. Raises NixctlError graph_unsupported | graph_eval_failed
-    | graph_invalid."""
-    r = run(["nix", "eval", "--json", "--no-write-lock-file", f".#{ATTR}"], cwd=config.repo, timeout=EVAL_TIMEOUT)
+    """Evaluate the flake's graph (the first of ATTRS it has). Raises AriadneError
+    graph_unsupported | graph_eval_failed | graph_invalid."""
+    for attr in ATTRS:
+        r = run(["nix", "eval", "--json", "--no-write-lock-file", f".#{attr}"], cwd=config.repo, timeout=EVAL_TIMEOUT)
+        if r.ok or not ("does not provide attribute" in r.stderr and attr in r.stderr):
+            break
+    else:
+        raise AriadneError("graph_unsupported", t("graph.unsupported", attr=" | ".join(ATTRS)))
     if not r.ok:
         err = r.stderr
-        if "does not provide attribute" in err and ATTR in err:
-            raise NixctlError("graph_unsupported", t("graph.unsupported", attr=ATTR))
         if r.timed_out:
-            raise NixctlError("graph_eval_failed", t("graph.eval_timeout", seconds=EVAL_TIMEOUT))
-        raise NixctlError("graph_eval_failed", t("graph.eval_failed", error=_tail(err) or "-"))
+            raise AriadneError("graph_eval_failed", t("graph.eval_timeout", seconds=EVAL_TIMEOUT))
+        raise AriadneError("graph_eval_failed", t("graph.eval_failed", error=_tail(err) or "-"))
     try:
         doc = json.loads(r.stdout)
     except ValueError:
-        raise NixctlError("graph_invalid", t("graph.invalid", what="JSON"))
+        raise AriadneError("graph_invalid", t("graph.invalid", what="JSON"))
     validate(doc)
     return doc
 
@@ -56,7 +62,7 @@ def cache_path() -> Path:
 
 
 def write_cache(doc) -> None:
-    """Keep cache_dir/graph.json equal to the last evaluated graph (§15.1), written
+    """Keep cache_dir/graph.json equal to the last evaluated graph (§1.1), written
     atomically so a watcher never reads half a file. Best effort: a cache that cannot be
     written does not fail the command."""
     try:
@@ -76,10 +82,10 @@ def evaluate(config, loader=None) -> dict:
 
 
 def validate(doc) -> None:
-    """The shape nixctl relies on (§15.2). Raises NixctlError graph_invalid."""
+    """The shape Ariadne relies on (§1.2). Raises AriadneError graph_invalid."""
     def need(ok, what):
         if not ok:
-            raise NixctlError("graph_invalid", t("graph.invalid", what=what))
+            raise AriadneError("graph_invalid", t("graph.invalid", what=what))
     need(isinstance(doc, dict), "document")
     need(doc.get("schema") == 1, "schema")
     for key, kind in (("catalog", list), ("sets", dict), ("hosts", dict), ("files", dict), ("accepts", dict), ("frame_keys", dict)):
@@ -139,13 +145,13 @@ def used_by(doc) -> dict:
 def _slot(doc, host: str, ref: str, user: str | None):
     """(primitive, slot, catalog slot, resolved value or None, user) for `primitive.slot`."""
     if host not in doc["hosts"]:
-        raise NixctlError("graph_unknown_host", t("graph.unknown_host", host=host, hosts=", ".join(sorted(doc["hosts"]))))
+        raise AriadneError("graph_unknown_host", t("graph.unknown_host", host=host, hosts=", ".join(sorted(doc["hosts"]))))
     prim, _, slot = ref.partition(".")
     cat = catalog(doc)
     if prim not in cat:
-        raise NixctlError("graph_unknown_primitive", t("graph.unknown_primitive", name=prim, names=", ".join(sorted(cat))))
+        raise AriadneError("graph_unknown_primitive", t("graph.unknown_primitive", name=prim, names=", ".join(sorted(cat))))
     if slot not in cat[prim]["slots"]:
-        raise NixctlError("graph_unknown_slot", t("graph.unknown_slot", primitive=prim, name=slot,
+        raise AriadneError("graph_unknown_slot", t("graph.unknown_slot", primitive=prim, name=slot,
                                                    names=", ".join(sorted(cat[prim]["slots"]))))
     meta = cat[prim]["slots"][slot]
     h = doc["hosts"][host]
@@ -154,10 +160,10 @@ def _slot(doc, host: str, ref: str, user: str | None):
     users = h["users"]
     if user is None:
         if len(users) != 1:
-            raise NixctlError("graph_need_user", t("graph.need_user", users=", ".join(users) or "-"))
+            raise AriadneError("graph_need_user", t("graph.need_user", users=", ".join(users) or "-"))
         user = users[0]
     if user not in h["user_values"]:
-        raise NixctlError("graph_unknown_user", t("graph.unknown_user", user=user, host=host, users=", ".join(users) or "-"))
+        raise AriadneError("graph_unknown_user", t("graph.unknown_user", user=user, host=host, users=", ".join(users) or "-"))
     return prim, slot, meta, h["user_values"][user]["values"].get(prim, {}).get(slot), user
 
 
@@ -283,7 +289,7 @@ def _slot_line(label: str, r, meta) -> str:
 def _primitive_view(doc, host: str, prim: str) -> str:
     cat = catalog(doc)
     if prim not in cat:
-        raise NixctlError("graph_unknown_primitive", t("graph.unknown_primitive", name=prim, names=", ".join(sorted(cat))))
+        raise AriadneError("graph_unknown_primitive", t("graph.unknown_primitive", name=prim, names=", ".join(sorted(cat))))
     entry, h = cat[prim], doc["hosts"][host]
     on = prim in h["active"]
     lines = [f"{host} / {prim}  ({entry.get('kind', '?')}, {entry.get('path', '?')})  " + (t("graph.is_on") if on else t("graph.is_off"))]
@@ -325,7 +331,7 @@ def _sets_view(doc) -> str:
 
 
 def _graph_cmd(args) -> int:
-    doc = evaluate(load_config())
+    doc = evaluate(load_config(args.flake))
     if args.sets:
         if args.json:
             emit({"schema": 1, "sets": doc["sets"], "used_by": used_by(doc), "suggestions": doc.get("suggestions", [])})
@@ -339,7 +345,7 @@ def _graph_cmd(args) -> int:
             print(_overview(doc))
         return 0 if all(h["ok"] for h in doc["hosts"].values()) else 1
     if args.host not in doc["hosts"]:
-        raise NixctlError("graph_unknown_host", t("graph.unknown_host", host=args.host, hosts=", ".join(sorted(doc["hosts"]))))
+        raise AriadneError("graph_unknown_host", t("graph.unknown_host", host=args.host, hosts=", ".join(sorted(doc["hosts"]))))
     h = doc["hosts"][args.host]
     if args.primitive is None:
         if args.json:
@@ -350,7 +356,7 @@ def _graph_cmd(args) -> int:
         if args.json:
             cat = catalog(doc)
             if args.primitive not in cat:
-                raise NixctlError("graph_unknown_primitive", t("graph.unknown_primitive", name=args.primitive,
+                raise AriadneError("graph_unknown_primitive", t("graph.unknown_primitive", name=args.primitive,
                                                                 names=", ".join(sorted(cat))))
             emit({"schema": 1, "host": args.host, "primitive": cat[args.primitive],
                   "active": args.primitive in h["active"],
@@ -362,7 +368,7 @@ def _graph_cmd(args) -> int:
 
 
 def _check_cmd(args) -> int:
-    doc = evaluate(load_config())
+    doc = evaluate(load_config(args.flake))
     ok = all(h["ok"] for h in doc["hosts"].values())
     if args.json:
         emit({"schema": 1, "ok": ok, "hosts": {n: {k: h[k] for k in ("ok", "errors", "warnings")} for n, h in doc["hosts"].items()},
@@ -380,7 +386,7 @@ def _check_cmd(args) -> int:
 
 
 def _explain_cmd(args) -> int:
-    doc = evaluate(load_config())
+    doc = evaluate(load_config(args.flake))
     prim, slot, meta, r, user = _slot(doc, args.host, args.slot, args.user)
     h = doc["hosts"][args.host]
     active = prim in (h["user_values"][user].get("active", []) if user else h["active"])
@@ -413,27 +419,27 @@ def parse_target(raw: str) -> tuple[str, dict]:
     """host:H | user:U | user:U@H | set:S  →  (kind, {host, user, set})."""
     kind, sep, rest = raw.partition(":")
     if not sep or not rest:
-        raise NixctlError("graph_bad_target", t("graph.bad_target", target=raw))
+        raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
     if kind == "user" and "@" in rest:
         user, _, host = rest.partition("@")
         if not user or not host:
-            raise NixctlError("graph_bad_target", t("graph.bad_target", target=raw))
+            raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
         return "user@host", {"user": user, "host": host}
     if kind in ("host", "user", "set"):
         return kind, {kind: rest}
-    raise NixctlError("graph_bad_target", t("graph.bad_target", target=raw))
+    raise AriadneError("graph_bad_target", t("graph.bad_target", target=raw))
 
 
 def target_path(doc, kind: str, names: dict) -> str:
     hosts = doc["hosts"]
     if kind in ("host", "user@host") and names["host"] not in hosts:
-        raise NixctlError("graph_unknown_host", t("graph.unknown_host", host=names["host"], hosts=", ".join(sorted(hosts))))
+        raise AriadneError("graph_unknown_host", t("graph.unknown_host", host=names["host"], hosts=", ".join(sorted(hosts))))
     if kind in ("user", "user@host"):
         hosting = sorted(h for h, v in hosts.items() if names["user"] in v["users"])
         if not hosting:
-            raise NixctlError("graph_unknown_user", t("graph.user_not_hosted", user=names["user"]))
+            raise AriadneError("graph_unknown_user", t("graph.user_not_hosted", user=names["user"]))
         if kind == "user@host" and names["host"] not in hosting:
-            raise NixctlError("graph_unknown_user", t("graph.unknown_user", user=names["user"], host=names["host"],
+            raise AriadneError("graph_unknown_user", t("graph.unknown_user", user=names["user"], host=names["host"],
                                                        users=", ".join(hosts[names["host"]]["users"]) or "-"))
     return (doc["files"][kind].replace("{host}", names.get("host", "")).replace("{user}", names.get("user", ""))
             .replace("{set}", names.get("set", "")))
@@ -443,14 +449,14 @@ def _check_slot(doc, kind: str, ref: str) -> tuple[str, str, dict]:
     prim, _, slot = ref.partition(".")
     cat = catalog(doc)
     if prim not in cat:
-        raise NixctlError("graph_unknown_primitive", t("graph.unknown_primitive", name=prim, names=", ".join(sorted(cat))))
+        raise AriadneError("graph_unknown_primitive", t("graph.unknown_primitive", name=prim, names=", ".join(sorted(cat))))
     if slot not in cat[prim]["slots"]:
-        raise NixctlError("graph_unknown_slot", t("graph.unknown_slot", primitive=prim, name=slot,
+        raise AriadneError("graph_unknown_slot", t("graph.unknown_slot", primitive=prim, name=slot,
                                                    names=", ".join(sorted(cat[prim]["slots"]))))
     meta = cat[prim]["slots"][slot]
     if meta.get("scope") not in doc["accepts"][kind]:
         where = [k for k in KINDS if meta.get("scope") in doc["accepts"][k] and k != "set"]
-        raise NixctlError("graph_wrong_scope", t("graph.wrong_scope", ref=ref, scope=meta.get("scope"), kind=kind,
+        raise AriadneError("graph_wrong_scope", t("graph.wrong_scope", ref=ref, scope=meta.get("scope"), kind=kind,
                                                   where=", ".join(f"{k}:… ({doc['files'][k]})" for k in where)))
     return prim, slot, meta
 
@@ -473,27 +479,27 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
     try:
         current = tomllib.loads(old)
     except tomllib.TOMLDecodeError as e:
-        raise NixctlError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
+        raise AriadneError("graph_bad_file", t("graph.bad_file", path=path, error=str(e)))
 
     if op in ("attach", "detach", "off", "on"):
         name = value
         known = nodes(doc)
         if name not in known:
-            raise NixctlError("graph_unknown_node", t("graph.unknown_node", name=name, names=", ".join(sorted(known)) or "-"))
+            raise AriadneError("graph_unknown_node", t("graph.unknown_node", name=name, names=", ".join(sorted(known)) or "-"))
         key = USE_KEY if op in ("attach", "detach") else OFF_KEY
         listed = list(current.get(key, []))
         adding = op in ("attach", "off")
         if adding:
             if kind == "set" and name == names["set"]:
-                raise NixctlError("graph_self_include", t("graph.self_include", name=name))
+                raise AriadneError("graph_self_include", t("graph.self_include", name=name))
             if op == "off" and kind in ("user", "user@host") and known[name][1] == "host":
-                raise NixctlError("graph_wrong_scope", t("graph.user_cuts_host", name=name))
+                raise AriadneError("graph_wrong_scope", t("graph.user_cuts_host", name=name))
             if name in listed:
-                raise NixctlError("graph_noop", t("graph.already_listed", name=name, list=key, path=path))
+                raise AriadneError("graph_noop", t("graph.already_listed", name=name, list=key, path=path))
             table, new_value, remove = None, listed + [name], False
         else:
             if name not in listed:
-                raise NixctlError("graph_noop", t("graph.not_listed", name=name, list=key, path=path))
+                raise AriadneError("graph_noop", t("graph.not_listed", name=name, list=key, path=path))
             rest = [x for x in listed if x != name]
             table, new_value, remove = None, rest, not rest
     else:
@@ -504,26 +510,26 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
             new_value, remove = value, False
         elif op == "unset":
             if mine is None:
-                raise NixctlError("graph_noop", t("graph.not_in_file", ref=ref, path=path))
+                raise AriadneError("graph_noop", t("graph.not_in_file", ref=ref, path=path))
             new_value, remove = None, True
         elif op in ("add", "remove"):
             if not _is_list(meta):
-                raise NixctlError("graph_not_a_list", t("graph.not_a_list", ref=ref))
+                raise AriadneError("graph_not_a_list", t("graph.not_a_list", ref=ref))
             mine = list(mine or [])
             if op == "add":
                 if value in mine:
-                    raise NixctlError("graph_noop", t("graph.already_in_list", item=value, ref=ref, path=path))
+                    raise AriadneError("graph_noop", t("graph.already_in_list", item=value, ref=ref, path=path))
                 new_value, remove = mine + [value], False
             else:
                 if value not in mine:
-                    raise NixctlError("graph_noop", t("graph.not_in_list", item=value, ref=ref, path=path))
+                    raise AriadneError("graph_noop", t("graph.not_in_list", item=value, ref=ref, path=path))
                 new_value, remove = [x for x in mine if x != value], False
         else:
             raise ValueError(op)
     try:
         new = tomledit.edit(old, table, key, new_value, remove=remove)
     except tomledit.TomlEditError as e:
-        raise NixctlError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=str(e)))
+        raise AriadneError("graph_cannot_edit", t("graph.cannot_edit", path=path, error=str(e)))
     return {"path": path, "created": created, "old": old, "new": new, "diff": _diff(path, old, new)}
 
 
@@ -542,7 +548,7 @@ def _warnings(doc) -> set[tuple[str, str]]:
 
 def _write(path: Path, data: str | bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".nixctl-tmp")
+    tmp = path.with_name(path.name + ".ariadne-tmp")
     if isinstance(data, bytes):
         tmp.write_bytes(data)
     else:
@@ -599,11 +605,11 @@ def _apply_files(config, before: dict, edits: list, loader) -> dict:
                 _git(repo, "add", "--intent-to-add", "--", edit["path"])
     except OSError as e:
         _restore(repo, saved)
-        raise NixctlError("graph_cannot_write", t("graph.cannot_write", path=saved[-1][0] if saved else "-", error=str(e)))
+        raise AriadneError("graph_cannot_write", t("graph.cannot_write", path=saved[-1][0] if saved else "-", error=str(e)))
     try:
         after = (loader or load)(config)
         failure = None
-    except NixctlError as e:
+    except AriadneError as e:
         after, failure = None, e
     new_errors = sorted(_errors(after) - _errors(before)) if after else []
     if failure or new_errors:
@@ -633,7 +639,7 @@ OP_ARGS = {"set": ("slot", "value"), "unset": ("slot",), "add": ("slot", "item")
 NOTHING = {"written": False, "reverted": False, "failure": None, "new_errors": [], "fixed_errors": 0, "new_warnings": []}
 
 
-class BatchError(NixctlError):
+class BatchError(AriadneError):
     """An edit of a batch that cannot be planned: `index` is its place in the array."""
 
     def __init__(self, index: int | None, code: str, message: str):
@@ -690,7 +696,7 @@ def plan_batch(doc, ops: list, *, repo: Path) -> list[dict]:
         try:
             ref, value = op_value(op, args)
             e = plan_edit(doc, op, target, ref, value, repo=repo, texts=texts)
-        except NixctlError as err:
+        except AriadneError as err:
             raise BatchError(i, err.code, t("graph.batch_item", index=i, message=f"{op} {target}: {err.message}"))
         if e["path"] not in first:
             first[e["path"]] = (e["old"], e["created"])
@@ -720,7 +726,7 @@ def run_batch(config, ops: list, *, yes: bool, loader=None) -> tuple[list, dict]
 
 
 def _batch_cmd(args) -> int:
-    config = load_config()
+    config = load_config(args.flake)
     try:
         ops = parse_batch(sys.stdin.read())
         files, result = run_batch(config, ops, yes=args.yes)
@@ -728,7 +734,7 @@ def _batch_cmd(args) -> int:
         if args.json:
             emit({"schema": 1, "op": "batch", "error": {"code": e.code, "message": e.message, "index": e.index}})
         else:
-            print(f"nixctl: {e.message}", file=sys.stderr)
+            print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     if args.json:
         emit({"schema": 1, "op": "batch", "count": len(ops),
@@ -766,7 +772,7 @@ def _print_written(result) -> None:
 
 
 def _edit_cmd(args) -> int:
-    config = load_config()
+    config = load_config(args.flake)
     before = evaluate(config)
     op = args.spec_op
     ref, value = op_value(op, {name: getattr(args, name) for name in OP_ARGS[op]})

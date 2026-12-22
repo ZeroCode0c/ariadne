@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ariadne"
+version = "0.1.0"
+description = "Configuration compiler for NixOS flakes, and the CLI over its graph: graph, check, explain, spec."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.11"
+authors = [{name = "ZeroCode0c"}]
+
+[project.scripts]
+ariadne = "ariadne.cli:main"
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.setuptools]
+packages = ["ariadne"]
+
+[tool.setuptools.package-data]
+ariadne = ["i18n/*/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

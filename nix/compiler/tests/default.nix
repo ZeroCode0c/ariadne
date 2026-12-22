@@ -1,4 +1,4 @@
-# Compiler tests (SPEC §16, docs/DESIGN.es.md). Returns the names of the failing tests:
+# Compiler tests (SPEC §2, docs/DESIGN.es.md). Returns the names of the failing tests:
 # [] is success. Run: tools/test-compiler.sh (or `nix build .#checks.<system>.compiler`).
 #
 # Exhaustive where it can be: every slot of every test primitive in each kind of file

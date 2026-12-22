@@ -108,7 +108,7 @@
    "off"
   ]
  },
- "generator": "nixctl compiler",
+ "generator": "ariadne compiler",
  "hosts": {
   "desktop": {
    "active": [

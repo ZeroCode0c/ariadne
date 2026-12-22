@@ -1,4 +1,4 @@
-"""Edit small TOML spec files in place, keeping comments and layout (docs/SPEC.md §15.5).
+"""Edit small TOML spec files in place, keeping comments and layout (docs/SPEC.md §1.5).
 
 Only what spec files use: top-level keys and one level of `[table]` with bare keys.
 Every edit is checked: the new text is parsed again and must equal the old data with

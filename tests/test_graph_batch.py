@@ -1,4 +1,4 @@
-"""`nixctl spec batch` and the graph cache (SPEC §15.1, §15.4).
+"""`ariadne spec batch` and the graph cache (SPEC §1.1, §1.4).
 
 Same fixture as test_graph_cli.py: a copy of nix/compiler/tests/repo and loaders that
 return tests/fixtures/graph.json (or what the flake would say after the edits).
@@ -14,8 +14,8 @@ import subprocess
 import pytest
 
 from ariadne import graph
-from ariadne.common import NixctlError
-from test_graph_cli import DOC, as_json, config, nixctl, repo, with_error  # noqa: F401  (repo is a fixture)
+from ariadne.core import AriadneError
+from test_graph_cli import DOC, as_json, ariadne, config, repo, with_error  # noqa: F401  (repo is a fixture)
 
 DESKTOP = "hosts/desktop/host.toml"
 STUDIO = "sets/studio.toml"
@@ -197,7 +197,7 @@ def test_a_batch_that_stops_evaluating_is_undone(repo, monkeypatch):
     def load(cfg):
         state["n"] += 1
         if state["n"] > 1:
-            raise NixctlError("graph_eval_failed", "syntax error")
+            raise AriadneError("graph_eval_failed", "syntax error")
         return copy.deepcopy(DOC)
 
     monkeypatch.setattr(graph, "load", load)
@@ -208,7 +208,7 @@ def test_a_batch_that_stops_evaluating_is_undone(repo, monkeypatch):
 
 def test_text_output(repo, monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(EDITS[:1])))
-    code, out = nixctl("spec", "batch")
+    code, out = ariadne("spec", "batch")
     assert code == 0 and '-off = ["tui/aliases"]' in out and "Nothing written" in out
 
 
@@ -303,12 +303,12 @@ def test_a_batch_equals_its_edits_applied_one_by_one(tmp_path, repo, seed):
                                   ("graph", "desktop"), ("spec", "on", "host:desktop", "tui/aliases")])
 def test_every_evaluation_writes_the_cache(repo, argv):
     assert not graph.cache_path().exists()
-    nixctl(*argv)
+    ariadne(*argv)
     assert cached() == DOC
 
 
 def test_the_cache_is_byte_for_byte_what_graph_json_prints(repo):
-    _, out = nixctl("graph", "--json")
+    _, out = ariadne("graph", "--json")
     assert graph.cache_path().read_text(encoding="utf-8") == out
     assert not list(graph.cache_path().parent.glob("*.tmp"))
 
@@ -328,11 +328,11 @@ def test_the_cache_follows_a_kept_and_a_reverted_spec_edit(repo, monkeypatch):
 
 
 def test_a_failed_evaluation_leaves_the_cache_alone(repo, monkeypatch):
-    nixctl("graph")
+    ariadne("graph")
 
     def boom(cfg):
-        raise NixctlError("graph_eval_failed", "syntax error")
+        raise AriadneError("graph_eval_failed", "syntax error")
 
     monkeypatch.setattr(graph, "load", boom)
-    code, _ = nixctl("graph")
+    code, _ = ariadne("graph")
     assert code == 2 and cached() == DOC

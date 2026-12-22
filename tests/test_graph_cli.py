@@ -1,4 +1,4 @@
-"""ariadne.graph (SPEC §15): views, checks, explanations and guarded edits.
+"""ariadne.graph (SPEC §1): views, checks, explanations and guarded edits.
 
 tests/fixtures/graph.json is real compiler output for nix/compiler/tests/repo
 (regenerate it with tools/make-graph-fixture.sh). The flake is replaced by loaders
@@ -20,15 +20,14 @@ import pytest
 
 from conftest import load_fixture
 from ariadne import cli, graph
-from ariadne.common import Config, NixctlError
+from ariadne.core import Config, AriadneError
 
 DOC = load_fixture("graph.json")
 REPO = Path(__file__).resolve().parent.parent / "nix" / "compiler" / "tests" / "repo"
 
 
 def config(repo):
-    return Config(repo=Path(repo), host="desktop", host_source="config", remote_timeout=5,
-                  dots_command=None, home_attr="{user}@{host}", gc_older_than_days=14)
+    return Config(repo=Path(repo))
 
 
 @pytest.fixture
@@ -39,12 +38,12 @@ def repo(tmp_path, monkeypatch):
         dest = root / f.relative_to(REPO)
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_text(f.read_text())
-    monkeypatch.setattr(graph, "load_config", lambda: config(root))
+    monkeypatch.setattr(graph, "load_config", lambda flake=None: config(root))
     monkeypatch.setattr(graph, "load", lambda cfg: copy.deepcopy(DOC))
     return root
 
 
-def nixctl(*argv):
+def ariadne(*argv):
     out = io.StringIO()
     with redirect_stdout(out):
         code = cli.main(["--lang", "en", *argv])
@@ -52,7 +51,7 @@ def nixctl(*argv):
 
 
 def as_json(*argv):
-    code, out = nixctl(*argv, "--json")
+    code, out = ariadne(*argv, "--json")
     return code, json.loads(out)
 
 
@@ -67,13 +66,13 @@ def test_the_fixture_is_a_valid_graph():
     ("files", "set"), ("accepts", "user@host"), ("hosts", "desktop", "user_values"),
     ("hosts", "desktop", "cuts"), ("hosts", "desktop", "use"),
 ])
-def test_validate_rejects_a_graph_missing_anything_nixctl_uses(path):
+def test_validate_rejects_a_graph_missing_anything_ariadne_uses(path):
     doc = copy.deepcopy(DOC)
     node = doc
     for key in path[:-1]:
         node = node[key]
     del node[path[-1]]
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph.validate(doc)
     assert e.value.code == "graph_invalid"
 
@@ -93,22 +92,38 @@ def test_load_reads_the_flake_output(tmp_path, monkeypatch):
 
 
 def test_load_says_when_the_flake_has_no_graph(tmp_path, monkeypatch):
-    fake_nix(tmp_path, monkeypatch, code=1, stderr="error: flake 'x' does not provide attribute 'packages.x86_64-linux.nixctl.graph' or 'nixctl.graph'")
-    with pytest.raises(NixctlError) as e:
+    fake_nix(tmp_path, monkeypatch, code=1, stderr="error: flake 'x' does not provide attribute 'packages.x86_64-linux.ariadne.graph' or 'ariadne.graph'\n"
+             "error: flake 'x' does not provide attribute 'packages.x86_64-linux.nixctl.graph' or 'nixctl.graph'")
+    with pytest.raises(AriadneError) as e:
         graph.load(config(tmp_path))
     assert e.value.code == "graph_unsupported"
 
 
+def test_load_falls_back_to_the_graph_nixctl_named(tmp_path, monkeypatch):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    script = bindir / "nix"
+    script.write_text(f"#!{sys.executable}\nimport sys\n"
+                      "if sys.argv[-1] == '.#nixctl.graph':\n"
+                      f"    sys.stdout.write({json.dumps(DOC)!r})\n"
+                      "else:\n"
+                      "    sys.stderr.write(\"error: flake 'x' does not provide attribute '\" + sys.argv[-1][2:] + \"'\")\n"
+                      "    sys.exit(1)\n")
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
+    assert graph.load(config(tmp_path)) == DOC
+
+
 def test_load_reports_an_evaluation_error(tmp_path, monkeypatch):
     fake_nix(tmp_path, monkeypatch, code=1, stderr="error: the spec of X does not compile")
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph.load(config(tmp_path))
     assert e.value.code == "graph_eval_failed" and "does not compile" in e.value.message
 
 
 def test_load_rejects_bad_json(tmp_path, monkeypatch):
     fake_nix(tmp_path, monkeypatch, stdout="not json")
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph.load(config(tmp_path))
     assert e.value.code == "graph_invalid"
 
@@ -116,7 +131,7 @@ def test_load_rejects_bad_json(tmp_path, monkeypatch):
 # --- views -------------------------------------------------------------------------
 
 def test_overview_lists_machines_their_cuts_and_suggestions(repo):
-    code, out = nixctl("graph")
+    code, out = ariadne("graph")
     assert code == 1  # laptop does not compile
     assert "desktop" in out and "laptop" in out and "1 error" in out
     assert "cuts: tui/aliases" in out
@@ -130,7 +145,7 @@ def test_overview_json_is_the_whole_graph(repo):
 
 
 def test_host_view_shows_the_tree_the_cut_and_the_owned_nodes(repo):
-    code, out = nixctl("graph", "desktop")
+    code, out = ariadne("graph", "desktop")
     assert code == 0
     assert "Uses: studio" in out
     assert "cut here: tui/aliases  (studio → base → tui → tui/aliases, in hosts/desktop/host.toml)" in out
@@ -139,7 +154,7 @@ def test_host_view_shows_the_tree_the_cut_and_the_owned_nodes(repo):
 
 
 def test_host_view_for_an_unknown_machine(repo):
-    code, _ = nixctl("graph", "nope")
+    code, _ = ariadne("graph", "nope")
     assert code == 2
 
 
@@ -154,7 +169,7 @@ def test_sets_view(repo):
     who = {(u["host"], u["user"], tuple(u["via"])) for u in doc["used_by"]["base"]}
     assert who == {("desktop", None, ("studio", "base")), ("laptop", "alice", ("studio", "base"))}
     assert doc["suggestions"][0]["code"] == "unused_set"
-    _, out = nixctl("graph", "--sets")
+    _, out = ariadne("graph", "--sets")
     assert "includes: engine, base" in out
     assert "desktop cuts: tui/aliases" in out
 
@@ -177,7 +192,7 @@ def test_check_passes_when_everything_compiles(repo, monkeypatch):
     doc = copy.deepcopy(DOC)
     doc["hosts"]["laptop"].update(ok=True, errors=[])
     monkeypatch.setattr(graph, "load", lambda cfg: doc)
-    code, out = nixctl("check")
+    code, out = ariadne("check")
     assert code == 0 and "laptop: ok" in out and "Suggestions:" in out
 
 
@@ -185,7 +200,7 @@ def test_conformance_summary_in_check(repo, monkeypatch):
     doc = copy.deepcopy(DOC)
     doc["conformance"] = {"files": 7, "in_primitives": 5, "pending": 2, "debt": 2, "by_kind": {"glue": 1, "program": 1}}
     monkeypatch.setattr(graph, "load", lambda cfg: doc)
-    _, out = nixctl("check")
+    _, out = ariadne("check")
     assert "Conformance: 5 of 7 module files are primitives; 2 pending (glue 1, program 1), debt 2" in out
     _, j = as_json("check")
     assert j["conformance"]["debt"] == 2
@@ -195,7 +210,7 @@ def test_explain_a_union_shows_every_layer(repo):
     code, doc = as_json("explain", "desktop", "engine.extra")
     assert code == 0 and doc["user"] == "alice" and doc["merge"] == "union" and doc["active"] is True
     assert [layer["source"].get("set") for layer in doc["layers"]] == [None, "studio"]
-    _, out = nixctl("explain", "desktop", "engine.extra")
+    _, out = ariadne("explain", "desktop", "engine.extra")
     assert "set studio (attached in hosts/desktop/host.toml)" in out
 
 
@@ -206,7 +221,7 @@ def test_explain_says_when_the_primitive_is_off_for_that_user(repo):
 
 @pytest.mark.parametrize("ref,code", [("nope.x", "graph_unknown_primitive"), ("engine.nope", "graph_unknown_slot")])
 def test_explain_unknown_names(ref, code):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph._slot(DOC, "desktop", ref, None)
     assert e.value.code == code
 
@@ -214,7 +229,7 @@ def test_explain_unknown_names(ref, code):
 def test_explain_asks_for_the_user_when_there_are_several():
     doc = copy.deepcopy(DOC)
     doc["hosts"]["desktop"]["users"] = ["alice", "bob"]
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph._slot(doc, "desktop", "engine.access", None)
     assert e.value.code == "graph_need_user"
 
@@ -233,7 +248,7 @@ def test_parse_target(raw, want):
 
 @pytest.mark.parametrize("raw", ["desktop", "host:", "box:x", "user:@laptop", "user:alice@"])
 def test_bad_targets(raw):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph.parse_target(raw)
     assert e.value.code == "graph_bad_target"
 
@@ -249,7 +264,7 @@ def test_target_paths_follow_the_graph_templates():
     ("user@host", {"user": "bob", "host": "desktop"}, "graph_unknown_user"),
 ])
 def test_targets_that_do_not_exist(kind, names, code):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         graph.target_path(DOC, kind, names)
     assert e.value.code == code
 
@@ -259,7 +274,7 @@ def plan(repo, op, target, ref=None, value=None):
 
 
 def test_scope_is_checked_before_writing(repo):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         plan(repo, "set", "host:desktop", "engine.access", False)
     assert e.value.code == "graph_wrong_scope" and "users/{user}/user.toml" in e.value.message
 
@@ -271,22 +286,22 @@ def test_a_set_accepts_every_scope(repo):
 def test_add_and_remove_work_on_the_file_list_only(repo):
     e = plan(repo, "add", "set:studio", "engine.extra", "inkscape")
     assert 'extra = ["gimp", "inkscape"]' in e["new"]
-    with pytest.raises(NixctlError) as err:
+    with pytest.raises(AriadneError) as err:
         plan(repo, "add", "set:studio", "engine.extra", "gimp")
     assert err.value.code == "graph_noop"
-    with pytest.raises(NixctlError) as err:
+    with pytest.raises(AriadneError) as err:
         plan(repo, "remove", "user:alice", "engine.extra", "gimp")  # comes from `studio`, not this file
     assert err.value.code == "graph_noop" and "explain" in err.value.message
 
 
 def test_add_needs_a_list(repo):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         plan(repo, "add", "user:alice", "engine.access", "x")
     assert e.value.code == "graph_not_a_list"
 
 
 def test_unset_needs_a_value_in_that_file(repo):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         plan(repo, "unset", "user:alice", "engine.access")
     assert e.value.code == "graph_noop"
 
@@ -299,7 +314,7 @@ def test_attach_and_detach_edit_use(repo):
     assert "use =" not in gone["new"]
     for op, name, code in (("attach", "nope", "graph_unknown_node"), ("attach", "studio", "graph_self_include"),
                            ("attach", "base", "graph_noop"), ("detach", "tui", "graph_noop")):
-        with pytest.raises(NixctlError) as err:
+        with pytest.raises(AriadneError) as err:
             plan(repo, op, "set:studio", value=name)
         assert err.value.code == code, (op, name)
 
@@ -307,16 +322,16 @@ def test_attach_and_detach_edit_use(repo):
 def test_off_and_on_cut_at_any_depth(repo):
     assert 'off = ["tui/aliases"]' in plan(repo, "off", "host:laptop", value="tui/aliases")["new"]
     assert "off =" not in plan(repo, "on", "host:desktop", value="tui/aliases")["new"]
-    with pytest.raises(NixctlError) as err:
+    with pytest.raises(AriadneError) as err:
         plan(repo, "off", "host:desktop", value="tui/aliases")
     assert err.value.code == "graph_noop"
-    with pytest.raises(NixctlError) as err:
+    with pytest.raises(AriadneError) as err:
         plan(repo, "on", "host:laptop", value="tui")
     assert err.value.code == "graph_noop"
 
 
 def test_a_user_cannot_cut_a_host_level_node(repo):
-    with pytest.raises(NixctlError) as e:
+    with pytest.raises(AriadneError) as e:
         plan(repo, "off", "user:alice", value="engine")
     assert e.value.code == "graph_wrong_scope"
     assert 'off = ["tui"]' in plan(repo, "off", "user:alice", value="tui")["new"]
@@ -351,7 +366,7 @@ def test_an_edit_that_stops_evaluating_is_undone(repo):
     before = path.read_bytes()
 
     def boom(cfg):
-        raise NixctlError("graph_eval_failed", "syntax error")
+        raise AriadneError("graph_eval_failed", "syntax error")
 
     result = graph.apply_edit(config(repo), DOC, plan(repo, "on", "host:desktop", value="tui/aliases"), loader=boom)
     assert result["reverted"] and result["failure"]["code"] == "graph_eval_failed"
@@ -392,3 +407,27 @@ def test_spec_reverted_exits_1(repo, monkeypatch):
     monkeypatch.setattr(graph, "load", lambda cfg: next(loads))
     code, doc = as_json("spec", "off", "host:laptop", "tui", "--yes")
     assert code == 1 and doc["reverted"] is True
+
+
+# --- the flake ---------------------------------------------------------------------
+
+def test_the_flake_comes_from_the_argument_then_the_environment_then_the_directory(tmp_path, monkeypatch):
+    from ariadne import core
+    a, b, c = (tmp_path / n for n in "abc")
+    for d in (a, b, c):
+        d.mkdir()
+        (d / "flake.nix").write_text("{ outputs = _: { }; }\n")
+    (c / "sub").mkdir()
+    monkeypatch.chdir(c / "sub")
+    assert core.load_config().repo == c
+    monkeypatch.setenv("ARIADNE_FLAKE", str(b))
+    assert core.load_config().repo == b
+    assert core.load_config(str(a)).repo == a
+
+
+def test_no_flake_is_an_error_document(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    code, out = as_json("check")
+    assert code == 2 and out["error"]["code"] == "flake_not_found"
+    code, out = as_json("--flake", str(tmp_path), "check")
+    assert code == 2 and out["error"]["code"] == "flake_not_found"

@@ -17,7 +17,7 @@ def isolated_home(tmp_path, monkeypatch):
         d = tmp_path / sub
         d.mkdir(parents=True, exist_ok=True)
         monkeypatch.setenv(name, str(d))
-    for name in ("NIXCTL_REPO", "NIX_MENU_REPO", "NIXCTL_HOST", "NIXCTL_LANG"):
+    for name in ("ARIADNE_FLAKE", "ARIADNE_LANG"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LANG", "C")
     from ariadne import i18n
@@ -30,7 +30,3 @@ def load_fixture(name):
     if name.endswith(".ndjson"):
         return [json.loads(line) for line in text.splitlines() if line.strip()]
     return json.loads(text)
-
-
-def pytest_configure(config):
-    config.addinivalue_line("markers", "real_agent_check: run ensure_polkit_agent itself (with mocked systemctl)")

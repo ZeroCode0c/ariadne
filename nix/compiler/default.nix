@@ -1,7 +1,7 @@
-# The configuration compiler (SPEC §16; design and philosophy: docs/DESIGN.es.md).
+# The configuration compiler (SPEC §2; design and philosophy: docs/DESIGN.es.md).
 # A flake is one instance: it brings its primitives and spec files; this checks them
-# and turns them into modules and into the graph `nixctl graph|check|explain|spec`
-# reads (SPEC §15).
+# and turns them into modules and into the graph `ariadne graph|check|explain|spec`
+# reads (SPEC §1).
 #
 # The graph: hosts and users *use* nodes (sets, primitives); sets contain nodes;
 # primitives own fragments and effects. A node is on for whoever uses it iff it is
@@ -15,14 +15,14 @@
 #   <owned>/nixos.nix, <owned>/home.nix   halves of each node it owns (`owns`)
 #
 # Usage, in a flake:
-#   c = nixctl.lib.compiler { lib = nixpkgs.lib; root = ./.; namespace = "my"; language = "es";
-#                             primitives = [ ./modules/services/docker-engine … ]; };
-#   NixOS: (c.nixos "H")   Home Manager: (c.home "H" "user")   nixctl.graph = c.graph [ "H" … ];
+#   c = ariadne.lib.compiler { lib = nixpkgs.lib; root = ./.; namespace = "my"; language = "es";
+#                              primitives = [ ./modules/services/docker-engine … ]; };
+#   NixOS: (c.nixos "H")   Home Manager: (c.home "H" "user")   ariadne.graph = c.graph [ "H" … ];
 { lib
 , root
 , primitives
 , language ? "en"
-, namespace ? "nixctl"
+, namespace ? "ariadne"
   # Optional: { modules = [ ./modules ]; pending = ./pending.toml; } (DESIGN §8). Every
   # .nix file under `modules` is part of a primitive or listed in `pending` with its
   # intended kind and its debt, which can only go down.
@@ -51,7 +51,7 @@ let
   reserved = [ "users" "use" "off" "description" "host" "on" ];
 
   # ---------------------------------------------------------------------------
-  # Messages: nixctl's own catalogs (ariadne/i18n/<lang>/compiler.json).
+  # Messages: the CLI's catalogs (ariadne/i18n/<lang>/compiler.json).
   catalogs = ../../ariadne/i18n;
   readCatalog = code:
     let p = catalogs + "/${code}/compiler.json"; in
@@ -672,7 +672,7 @@ let
   # NixOS module from a resolved spec.
   hostName = mkOption { type = types.nullOr types.str; readOnly = true; description = "This host's name, as data (never to branch on: that is a slot)."; };
   nixosModule = { catalog, resolved, host ? null }: {
-    _file = "nixctl/nix/compiler";
+    _file = "ariadne/nix/compiler";
     imports = map (x: wrap { path = x.path; on = elem x.node resolved.on; }) (halvesIn catalog "nixos");
     options.${namespace} = optionsOf catalog (sc: sc == "host") // {
       host.users = mkOption { type = types.listOf types.str; readOnly = true; description = "Users this host hosts."; };
@@ -701,14 +701,14 @@ let
       let file = fileOf { inherit host; } "host"; in
       throw (format (err "hosting" file (M "compiler.not_hosted" { inherit file user; key = "users"; users = names (attrNames resolved.users); })))
     else {
-      _file = "nixctl/nix/compiler";
+      _file = "ariadne/nix/compiler";
       imports = map (x: wrap { path = x.path; on = elem x.node resolved.usersOn.${user}; }) (halvesIn catalog "home");
       options.${namespace} = optionsOf catalog (_: true) // { on = onList; host.name = hostName; };
       config.${namespace} = lib.mapAttrs (np: v: v // resolved.users.${user}.${np}) resolved.host // { on = resolved.usersOn.${user}; host.name = host; };
     };
 
   # ---------------------------------------------------------------------------
-  # The graph (SPEC §15.2): what nixctl reads. Keys and codes in English; names,
+  # The graph (SPEC §1.2): what nixctl reads. Keys and codes in English; names,
   # paths and messages are the flake's.
   toContract = {
     error = e: { inherit (e) code file; message = format e; };
@@ -777,7 +777,7 @@ let
           (filter (s: usage.${s} == [ ] && !(lib.any (o: elem s cs.checked.${o}.use) (attrNames cs.checked))) (attrNames cs.checked));
     in {
       schema = 1;
-      generator = "nixctl compiler";
+      generator = "ariadne compiler";
       inherit namespace files suggestions;
       conformance = conformanceReport.summary;
       frame_keys = lib.mapAttrs (_: fk: fk.frame) fileKinds;

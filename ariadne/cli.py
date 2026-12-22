@@ -1,0 +1,52 @@
+"""ariadne command line: graph | check | explain | spec (docs/SPEC.md §1).
+
+Errors are a document on stdout with --json ({"schema": 1, "error": {code, message}})
+and a line on stderr without it; either way the exit code is 2.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+
+from . import __version__, graph, i18n
+from .core import AriadneError, emit, t
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="ariadne", description=t("core.description"))
+    parser.add_argument("--version", action="version", version=f"ariadne {__version__}")
+    parser.add_argument("--lang", help=t("core.opt_lang"))
+    parser.add_argument("--flake", metavar="PATH", help=t("core.opt_flake"))
+    sub = parser.add_subparsers(dest="command", metavar="<command>")
+    graph.register(sub)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    # --lang must apply before the parser builds its (localized) help texts.
+    for i, a in enumerate(argv):
+        if a == "--lang" and i + 1 < len(argv):
+            i18n.set_lang(argv[i + 1])
+        elif a.startswith("--lang="):
+            i18n.set_lang(a.split("=", 1)[1])
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        parser.print_help()
+        return 2
+    try:
+        return int(args.func(args) or 0)
+    except AriadneError as e:
+        if getattr(args, "json", False):
+            emit({"schema": 1, "error": {"code": e.code, "message": e.message}})
+        else:
+            print(f"ariadne: {e.message}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -15,7 +15,8 @@ import pytest
 from ariadne import i18n
 
 ROOT = Path(__file__).resolve().parent.parent
-SOURCE = (ROOT / "nix" / "compiler" / "default.nix").read_text()
+# Every part of the compiler (nix/compiler/*.nix; its tests are in nix/compiler/tests).
+SOURCE = "\n".join(f.read_text() for f in sorted((ROOT / "nix" / "compiler").glob("*.nix")))
 
 
 def test_every_message_the_compiler_uses_exists():

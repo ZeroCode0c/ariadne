@@ -12,7 +12,7 @@ graph (`graph`, `check`, `explain`) and edits the spec behind it (`spec`), keepi
 edit only if the flake still compiles.
 
 **Status: experimental.** The interfaces may change. Contract: [docs/SPEC.md](docs/SPEC.md);
-design (Spanish for now): [docs/DESIGN.es.md](docs/DESIGN.es.md).
+design: [docs/DESIGN.md](docs/DESIGN.md).
 
 ```nix
 # flake.nix

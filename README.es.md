@@ -13,7 +13,7 @@ edita la especificación que hay detrás (`spec`), conservando un cambio solo si
 sigue compilando.
 
 **Estado: experimental.** Las interfaces pueden cambiar. Contrato: [docs/SPEC.md](docs/SPEC.md);
-diseño: [docs/DESIGN.es.md](docs/DESIGN.es.md).
+diseño: [docs/DESIGN.es.md](docs/DESIGN.es.md) ([en inglés](docs/DESIGN.md)).
 
 ```nix
 # flake.nix

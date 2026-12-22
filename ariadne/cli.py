@@ -10,7 +10,7 @@ import argparse
 import sys
 
 from . import __version__, graph, i18n
-from .core import SCHEMA, AriadneError, emit, t
+from .core import SCHEMA, AriadneError, Interrupted, emit, t
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -40,12 +40,14 @@ def main(argv: list[str] | None = None) -> int:
         return int(args.func(args) or 0)
     except AriadneError as e:
         if getattr(args, "json", False):
-            emit({"schema": SCHEMA, "error": {"code": e.code, "message": e.message}})
+            emit({"schema": SCHEMA, "error": e.document()})
         else:
             print(f"ariadne: {e.message}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:
         return 130
+    except Interrupted as e:  # SIGTERM / SIGHUP during an edit, after its cleanup
+        return 128 + e.signum
 
 
 if __name__ == "__main__":

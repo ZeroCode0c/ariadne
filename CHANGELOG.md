@@ -29,8 +29,24 @@ All notable changes to this project are documented here. The format follows
   both languages).
 - `ariadne check` prints the legacy part of conformance; `explain` names role parts
   and role reads, also when they come from Nix.
+- Safer edits for tools that share the repository: `spec` and `spec batch` take
+  `--expect PATH=SHA256` (and `"expect"` in a batch object; `graph_stale`),
+  `--base REV` (checked on a temporary worktree of REV, written only into files that
+  are as at REV) and `--idempotent` (status `already` instead of `graph_noop`;
+  batches report `statuses`). Edit documents report `status`, `old_sha256`,
+  `sha256` and `base`.
+- Compiler error `owned_in_use`: a node a primitive owns may not be named in `use`
+  (attach its origin and cut the rest); `spec attach` refuses it
+  (`graph_owned_in_use`).
 
 ### Changed
+
+- Edits lock per repository, at `<git common dir>/ariadne.flock` (shared by every
+  worktree; outside git, `$XDG_STATE_HOME/ariadne/locks/`), instead of one lock for
+  the whole machine; files are read and planned under the lock.
+- Undoing an edit leaves alone a file someone else changed meanwhile
+  (`graph_concurrent_edit`, with its `paths`), and a file is written only if it is
+  still what the edit was planned from.
 
 - The graph is **schema 2** (new kinds, sources and fields; nothing removed). The
   CLI reads only 2 and its `--json` documents say 2. Readers that check

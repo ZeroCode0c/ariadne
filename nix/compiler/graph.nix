@@ -4,7 +4,7 @@
 let
   inherit (builtins) attrNames attrValues concatMap elem filter;
   inherit (self) files M fileKinds fileOf setFile format catalog conformanceReport checkSets
-    nodesOf diagnose setData load toContract graph;
+    nodesOf diagnose setData load toContract graph roleSpec roleHolders;
 in
 {
   # The graph (SPEC §1.2): what the CLI reads. Keys and codes in English; names,
@@ -40,6 +40,7 @@ in
           deviations = d.detail.deviations;
           sets = toContract.sets k d.detail.tree;
           values = toContract.values d.detail.host;
+          roles = d.detail.roles.held;
           user_values = lib.mapAttrs (u: x: {
             inherit (x) files use off active deviations;
             off_by_file = x.offByFile;
@@ -53,6 +54,10 @@ in
         }) diagnosed;
 
       cs = checkSets { inherit byName setData; nodes = nodesOf catalog // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) setData; };
+      # Roles (SPEC §2.6): each set's roles and what its slots read from them.
+      rs = roleSpec { inherit byName setData; inherit (cs) nodes contains; };
+      fromOf = s: part: lib.foldl' lib.recursiveUpdate { } (map (e: { ${e.np}.${e.h} = { inherit (e) role; slot = if e.slot == null then null else e.slot.ref; }; })
+        (filter (e: e.set == s && e.part == part) rs.entries));
       # Who uses each set, and what each of them cuts below it (DESIGN §6). Only the
       # attacher's own cuts count: the set's own `off` (or a nested set's) is not theirs.
       ownCutsUnder = s: files: cuts: lib.unique (map (c: c.node) (filter (c: elem s c.via && elem c.by files) cuts));
@@ -101,7 +106,10 @@ in
         description = setData.${s}.description or "";
         inherit (r) use off values;
         used_by = usage.${s};
+        from = fromOf s null;
+        roles = lib.mapAttrs (r: x: { inherit (x) many description use values; from = fromOf s r; }) (rs.sets.${s}.roles or { });
       }) cs.checked;
+      roles = roleHolders catalog;
       hosts = perHost;
     };
 }

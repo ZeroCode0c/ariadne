@@ -21,7 +21,8 @@ in
   ownedKinds = [ "fragment" "effect" ];
   merges = [ "single" "union" ];
   # Frame keys of the files and the namespace's own options: no node may be called like them.
-  reserved = [ "users" "use" "off" "description" "host" "on" ];
+  reserved = [ "users" "use" "off" "description" "host" "on" ]
+    ++ [ "take" "roles" "from" ]; # T4: roles between machines (roles.nix)
 
   # Messages: the CLI's catalogs, ariadne/i18n/<lang>/compiler.json and any
   # compiler-<area>.json beside it (one file per area, so areas can grow apart).
@@ -46,10 +47,10 @@ in
   # Which slot scopes each kind of file accepts, its frame keys and its level
   # (default 0 < sets 1 < host / user file 2 < user@host file 3).
   fileKinds = {
-    host = { accepts = [ "host" ]; frame = [ "users" "use" "off" ]; level = 2; };
+    host = { accepts = [ "host" ]; frame = [ "users" "use" "off" ] ++ [ "take" ]; level = 2; };
     user = { accepts = [ "user" ]; frame = [ "use" "off" ]; level = 2; };
     "user@host" = { accepts = [ "user" "user@host" ]; frame = [ "use" "off" ]; level = 3; };
-    set = { accepts = scopes; frame = [ "use" "off" "description" ]; level = 1; };
+    set = { accepts = scopes; frame = [ "use" "off" "description" ] ++ [ "roles" "from" ]; level = 1; };
   };
   fileOf = { host ? "<host>", user ? "<user>", set ? "<set>" }: kind:
     builtins.replaceStrings [ "{host}" "{user}" "{set}" ] [ host user set ] files.${kind};

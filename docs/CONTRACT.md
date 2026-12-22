@@ -20,6 +20,7 @@ then it updates this file first and tells the others.
 | `nix/compiler/load.nix` | reading TOML spec files from `root` | `setsDir setData load` |
 | `nix/compiler/modules.nix` | mounting halves (`wrap`), read-only options, `nixosModule`, `homeModule` | `allowed wrap option optionsOf halvesIn onList hostName nixosModule homeModule` |
 | `nix/compiler/graph.nix` | the graph document | `toContract graph` |
+| `nix/compiler/roles.nix` | roles between machines inside sets (SPEC §2.6) | `rolePart roleHostsData roleTakes roleSpec roleSets roleView roleHolders` |
 | `nix/compiler/tests/` | the Nix suite (`tools/test-compiler.sh`, `checks.compiler`) | — |
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits | — |
 | `ariadne/tomledit.py` | comment-keeping TOML edits | — |
@@ -78,21 +79,42 @@ None of these exist yet.
   `conformance` gains `"legacy": N` (nodes) and `"legacy_debt": N`.
 - Message keys `compiler.legacy.*`.
 
-### T4: roles between machines inside sets
+### T4: roles between machines inside sets (built; SPEC §2.6 is the contract)
 
-- Set frame key **`roles`**: `[roles.<role>] use = [ … ]` and values like any set
-  table, for the hosts that take that role. Added to `reserved`.
-- Host frame key **`take`**: `take = { <set> = "<role>"; }` (a host that uses the set
-  without `take` gets only the set's common part).
-- Slot declaration key **`fromRole = { role = "<role>"; slot = "<primitive>.<slot>"; host ? false; }`**:
-  the value is read from the host that takes that role in the same set (with
-  `host = true`, that host's name). Layer source `{"kind": "role", "set", "role", "host"}`.
-- Error codes **`role_missing`** (a role someone reads and no host takes) and
-  **`role_ambiguous`** (two hosts take a role declared single). Role declaration key
-  `many = true` allows several.
-- Options: `<namespace>.roles.<set>.<role> = [ "<host>" … ]` (read only, NixOS).
+- Set frame keys **`roles`** and **`from`**; host frame key **`take`**
+  (`[take] <set> = "<role>"` or a list). All three added to `reserved`.
+- `[roles.<role>]`: `description`, `many` (default false), `use`, slot values,
+  `from`. Its part is node `<set>/<role>` (graph `tree` kind `"role"`), below the set.
+- **Deviation: the read is declared in the set, not in the slot.** `[from.<primitive>]
+  <slot> = { role = "<role>"; slot? = "<primitive>.<slot>"; }` (in the common part or
+  in a role's part), instead of a `fromRole` key in the primitive's declaration.
+  Reason: primitives stay general (they know no set and no role name), the same
+  primitive can be wired differently by two sets, and a read is a set layer, so "the
+  nearest decides" and deviations apply unchanged. Without `slot`, the holder's name
+  (replaces `host = true`).
+- Layer source `{"kind": "role", "path", "set", "role", "hosts", "slot", "via",
+  "attached_in"}`. **Deviation:** `hosts` (a list, also for single roles) instead of
+  `host`, since a `many` role reads every holder. Part values keep `kind: "set"` with
+  a `role` field.
+- Error codes `role_missing`, `role_ambiguous` (single role, several holders: to every
+  reader and holder) and **`role_chain`** (new: a slot written by a `from` read by
+  another; it keeps evaluation free of recursion). `many = true`: any number of hosts,
+  none included (an empty list, not `role_missing`).
+- **Deviation: no `<namespace>.roles` option.** Halves get role values through slots,
+  like everything else; an option listing holders would let halves branch on it.
+  `modules.nix` is untouched.
+- `diagnose` gains `others ? null` (`{ <host> = hostData; }`; null reads every
+  `hosts/*/host.toml` through `load`). **For T2:** hosts that only exist in a Nix spec
+  must reach `roleHostsData` (roles.nix) too.
 - Graph: top level `"roles": {"<set>": {"<role>": ["<host>"]}}`; per host
-  `"roles": [{"set", "role"}]`. Message keys `compiler.role.*`.
+  `"roles": [{"set", "role"}]`; per set `"roles"` and `"from"`; `frame_keys` gains the
+  new keys. Message keys `compiler.role.*` in `compiler-roles.json`. The CLI fixture
+  was not regenerated (only additions; left for T5).
+- Touched outside roles.nix: `common.nix` (`reserved`, `fileKinds` frames),
+  `default.nix` (`files`), `resolve.nix` (`diagnose`: `others`, `cs` through
+  `roleSets`, `roleView`, `roles.layers` in both `layersIn` lines, errors, warnings,
+  `detail.roles`, `kindOfNode` for parts), `graph.nix` (new fields), `graph.py`
+  (`source_text` for `role`, parts in `nodes`). `spec.nix` needed no change.
 
 ### T6: DESIGN.md
 

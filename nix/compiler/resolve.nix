@@ -6,7 +6,7 @@ let
   inherit (self) files M fileOf setFile fileKindOf err warn format names arrow isNameList
     isUnion nameList catalog leaks validateCatalog conformanceReport checkFile checkSets
     nodesOf walk sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose
-    resolve setData;
+    resolve setData roleSets roleView roleHostsData;
 in
 {
   sourceDefault = { kind = "default"; };
@@ -65,12 +65,19 @@ in
   #   users      { <u> = { data = user.toml; dataOnHost = on/<host>.toml; }; }
   #   sets       { <s> = contents of sets/<s>.toml; }
   #   loadErrors errors from loading (missing files)
-  diagnose = { catalog, host, hostData, users, sets ? { }, loadErrors ? [ ] }:
+  #   others     { <host> = contents of its host.toml; } for roles (default: every host on disk)
+  diagnose = { catalog, host, hostData, users, sets ? { }, loadErrors ? [ ], others ? null }:
     let
       prims = filter (p: p ? name) catalog;
       byName = lib.listToAttrs (map (p: lib.nameValuePair p.name p) prims);
       baseNodes = nodesOf catalog;
-      cs = checkSets { inherit byName setData; nodes = baseNodes // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) setData; };
+      cs = roleSets { inherit byName setData hostData; } (checkSets { inherit byName setData; nodes = baseNodes // lib.mapAttrs (_: _: { node = "set"; use = [ ]; off = [ ]; }) setData; });
+      roles = roleView {
+        inherit catalog host hostData byName cs hostTree perUser hostFile;
+        sets = setData;
+        others = (if others == null then roleHostsData else others) // { ${host} = hostData; };
+        isOn = np: hostOn np || anyUserOn np;
+      };
       setData = sets;
       nodes = cs.nodes;
       hostFile = fileOf { inherit host; } "host";
@@ -92,7 +99,7 @@ in
       hostCuts = cutsBy hostFile revHost.off;
       hostTree = walk { inherit nodes; roots = hostRoots; cuts = hostCuts; };
       hostReached = hostTree.reached;
-      kindOfNode = n: let x = nodes.${n}; in if x.node == "set" then "set" else if x.node == "owned" then x.kind else "primitive";
+      kindOfNode = n: let x = nodes.${n}; in if x.node == "set" then (if x ? role then "role" else "set") else if x.node == "owned" then x.kind else "primitive";
       levelOfNode = n: nodes.${n}.level or "host";
       # A user switches home halves: a node with one is the user's to bring or cut, even
       # when it also has a system half (which only the host's `use` turns on).
@@ -109,7 +116,7 @@ in
         lib.mapAttrs (h: s: resolveSlot {
           inherit cs np h s;
           ownFile = hostFile;
-          layersIn = fromSets cs hostReached np h ++ fromFile 2 revHost hostFile np h;
+          layersIn = fromSets cs hostReached np h ++ roles.layers hostReached np h ++ fromFile 2 revHost hostFile np h;
         }) (lib.filterAttrs (_: s: s.scope == "host") p.slots)
       ) byName;
       hostValues = lib.mapAttrs (_: lib.mapAttrs (_: r: r.value)) hostDetail;
@@ -182,7 +189,7 @@ in
             lib.mapAttrs (h: s: resolveSlot {
               inherit cs np h s;
               ownFile = where (fileKindOf s.scope);
-              layersIn = fromSets cs reached np h ++ fromFile 2 revU fileU np h ++ fromFile 3 revUH fileUH np h;
+              layersIn = fromSets cs reached np h ++ roles.layers reached np h ++ fromFile 2 revU fileU np h ++ fromFile 3 revUH fileUH np h;
             }) (lib.filterAttrs (_: s: s.scope != "host") p.slots)
           ) byName;
         in {
@@ -214,10 +221,10 @@ in
         ++ slotErrors hostDetail
         ++ missing (np: hostOn np || anyUserOn np) (_: _: hostFile) hostDetail
         ++ needsErrors hostFile "host" hostOn
-        ++ fromAll "errors";
+        ++ fromAll "errors" ++ roles.errors;
       warnings = conformanceReport.warnings ++ dead hostFile revHost (n: hostOn n || anyUserOn n)
         ++ deadCuts hostFile revHost { cutHits = hostTree.cutHits ++ concatMap (u: perUser.${u}.tree.cutHits) (attrNames perUser); }
-        ++ fromAll "warnings";
+        ++ fromAll "warnings" ++ roles.warnings;
       host = hostValues;
       users = lib.mapAttrs (_: x: x.values) perUser;
       on = filter hostOn (attrNames hostReached);
@@ -230,6 +237,7 @@ in
         deviations = deviationsOf hostDetail;
         users = perUser;
         sets = cs.checked;
+        roles = { inherit (roles) held holders; };
         inherit kindOfNode;
       };
     };

@@ -18,6 +18,8 @@
   "graph.invalid": "El grafo de configuración no tiene la forma esperada ({what}).",
   "graph.src.default": "valor por defecto",
   "graph.src.set": "conjunto {via} (puesto en {file})",
+  "graph.src.role": "rol {role} ({hosts}), su {slot}, del conjunto {via} (puesto en {file})",
+  "graph.src.role_name": "nombre",
   "graph.unknown_host": "No hay ningún equipo llamado {host} (hay: {hosts}).",
   "graph.unknown_primitive": "No hay ninguna primitiva llamada {name} (hay: {names}).",
   "graph.unknown_slot": "{primitive} no tiene el hueco {name} (tiene: {names}).",

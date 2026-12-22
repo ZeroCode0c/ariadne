@@ -1,0 +1,5 @@
+users = []
+use = ["watch"]
+
+[take]
+watch = "viewer"

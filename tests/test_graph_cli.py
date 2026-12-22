@@ -431,3 +431,21 @@ def test_no_flake_is_an_error_document(tmp_path, monkeypatch):
     assert code == 2 and out["error"]["code"] == "flake_not_found"
     code, out = as_json("--flake", str(tmp_path), "check")
     assert code == 2 and out["error"]["code"] == "flake_not_found"
+
+
+# --- roles (SPEC §2.6) ---------------------------------------------------------------
+
+def test_explain_text_for_a_value_read_from_a_role():
+    src = {"kind": "role", "set": "watch", "role": "server", "hosts": ["laptop"], "slot": "beacon.port",
+           "via": ["watch"], "attached_in": "hosts/desktop/host.toml", "path": "sets/watch.toml"}
+    from ariadne import i18n
+    i18n.set_lang("en")
+    assert graph.source_text(src) == "role server (laptop), its beacon.port, from set watch (attached in hosts/desktop/host.toml)"
+    assert "its name" in graph.source_text(dict(src, slot=None))
+
+
+def test_a_role_part_is_a_node_the_cli_can_cut():
+    doc = copy.deepcopy(DOC)
+    doc["sets"]["studio"]["roles"] = {"server": {"many": False, "description": "", "use": [], "values": {}, "from": {}}}
+    assert graph.nodes(doc)["studio/server"] == ("role", None)
+    assert "studio/server" not in graph.nodes(DOC)

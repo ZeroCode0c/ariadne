@@ -1,0 +1,18 @@
+# Watch together: every host gets the viewer; the one that takes `server` runs the
+# beacon, and the viewers read where it is from the role.
+description = "Watch together: a viewer everywhere, the beacon on the server."
+use = ["viewer"]
+
+[from.viewer]
+server = { role = "server" }
+port = { role = "server", slot = "beacon.port" }
+
+[roles.server]
+description = "Runs the beacon."
+use = ["beacon"]
+
+[roles.server.from.beacon]
+viewers = { role = "viewer" }
+
+[roles.viewer]
+many = true

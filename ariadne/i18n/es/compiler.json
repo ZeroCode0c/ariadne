@@ -4,6 +4,7 @@
   "compiler.bad_default": "{where}: el valor por defecto de `{slot}` no es {type}",
   "compiler.bad_merge": "{where}: `{slot}` tiene combinar = `{merge}` (válidos: {valid})",
   "compiler.union_not_list": "{where}: `{slot}` combina por unión, así que su tipo debe ser una lista",
+  "compiler.keys_not_map": "{where}: `{slot}` combina por claves, así que su tipo debe ser un conjunto de atributos (attrsOf …, lazyAttrsOf … o attrs)",
   "compiler.no_name": "{where}: falta `{key}`",
   "compiler.reserved_name": "{where}: `{name}` es un nombre reservado del marco ({reserved})",
   "compiler.bad_kind": "{where}: tipo `{kind}` (válidos: {valid})",

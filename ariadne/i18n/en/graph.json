@@ -61,6 +61,12 @@
   "graph.no_layers": "Nothing gives it a value.",
   "graph.explain_union": "Lists are joined: every layer adds its items (✓).",
   "graph.explain_single": "The highest layer wins (✓): default 0 < set 1 < own file 2 < user on this machine 3.",
+  "graph.explain_keys": "Maps are joined key by key: for each key the highest layer that gives it wins (✓); a nearer layer overrides a key, it never removes one.",
+  "graph.explain_no_key": "(gives no key)",
+  "graph.keys_from": {
+    "one": "key by key, from {n} layer",
+    "other": "key by key, from {n} layers"
+  },
   "graph.bad_target": "Not a target: {target}. Use host:NAME, user:NAME, user:NAME@HOST or set:NAME.",
   "graph.wrong_scope": "{ref} has scope {scope} and cannot be written in a {kind} file. It goes in: {where}",
   "graph.bad_file": "{path} is not valid TOML: {error}",

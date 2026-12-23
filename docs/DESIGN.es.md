@@ -266,6 +266,20 @@ Las listas que se declaran como suma (`merge = "union"`) no tienen conflictos:
 cada capa añade sus elementos. Así varios conjuntos pueden colgar paquetes en la
 misma lista sin pisarse.
 
+Los mapas que se declaran clave a clave (`merge = "keys"`, para conjuntos de
+atributos) aplican la misma regla a cada clave: cada capa añade sus claves, y en cada
+clave decide la capa más cercana que la da. Lo general se queda y lo concreto se le
+suma: un valor por defecto que da tema al panel, un conjunto que se lo da al editor y
+un usuario que cambia solo la terminal dan un mapa con las tres, y en una máquina el
+usuario puede volver a cambiar la terminal sin repetir lo demás. Dos conjuntos que no
+se contienen y dan valores distintos a la misma clave son un conflicto en esa clave,
+que se resuelve como cualquier otro; un archivo que cambia la clave de un conjunto es
+un desvío de esa clave. Ninguna capa quita una clave que da otra más lejana, igual que
+ninguna quita un elemento de una lista `union`: lo general no se puede borrar desde
+abajo por accidente. Una primitiva cuyas claves deban poder apagarse lo dice en el
+tipo de su valor (un valor que lee como «ninguno»), y una cuyo mapa decida entero la
+capa más cercana se queda con `merge = "single"`.
+
 Que el archivo propio cambie un valor de un conjunto no es un error ni un aviso: es
 una decisión legítima de esa máquina, y se registra como **desvío** (§6) para que
 se vea.
@@ -472,8 +486,9 @@ fuera una capa por encima o por debajo de TOML, el orden se volvería una regla
 oculta sobre cuál «gana», y mover un valor de una fuente a otra cambiaría su
 significado. En cambio se unen: las listas de nombres (`use`, `off`, `users`) y los
 huecos `union` se suman, las tablas se unen clave a clave (un conjunto en `take`, un
-rol, un hueco en `from`), y un valor que las dos dan distinto (un hueco `single`, la
-descripción de un conjunto, la misma clave de `take`) es un error
+rol, un hueco en `from`, un mapa `keys`), y un valor que las dos dan distinto (un hueco
+`single`, la descripción de un conjunto, la misma clave de `take` o de un mapa `keys`)
+es un error
 (`source_conflict`), igual que dos conjuntos que no coinciden son un conflicto (§5).
 Ninguna gana por posición.
 
@@ -488,7 +503,8 @@ máquina, usuario y conjunto (`spec_files`) y qué da Nix a cada archivo
 La CLI solo edita TOML: Nix es código, y reescribirlo con seguridad no es posible en
 general. Una edición que cambiaría, repetiría o quitaría lo que decide Nix se
 rechaza (`graph_from_nix`) señalando el atributo que hay que cambiar a mano; lo que
-se suma (un elemento `union`, un nombre en `use`) se puede seguir añadiendo en TOML.
+se suma (un elemento `union`, un nombre en `use`, una clave de un mapa `keys` que Nix
+no da) se puede seguir añadiendo en TOML.
 
 ## 12. `legacy`: adoptar antes de migrar
 

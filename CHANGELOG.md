@@ -8,6 +8,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- `merge = "keys"` for attribute-set slots (`attrsOf …`, `lazyAttrsOf …`, `attrs`;
+  SPEC §2.2, §2.3, DESIGN §5): every layer adds its keys and, for each key, the nearest
+  layer that gives it decides, so a file (or `spec set … P.S.KEY`) that gives one key
+  adds it to the default's and the sets' keys instead of replacing the map. Per key:
+  a set beats the sets it contains, two sets that do not contain each other and
+  disagree are a `conflict` on `P.S.KEY`, a file overriding a set's key is a deviation
+  of that key. No layer removes a key a farther one gives (as with `union` items); a
+  primitive that needs a key to be switched off gives its value type a "none" value,
+  and a map decided whole stays `single`. `keys` on a type that is not an attribute
+  set is a `catalog` error (`compiler.keys_not_map`). The TOML and Nix sides of one
+  file join key by key (`source_conflict` on a key both give differently). A user's
+  set asking a host `keys` map is met when each key it asks has that value.
+- The graph (schema 2, additive): `merge` may be `keys`; on such a slot each layer
+  has `keys` (the keys whose value it decides; `wins` when it decides any) and a
+  deviation has `key`. `explain` shows a `keys` map key by key (each key's value and
+  the layers that give it, the deciding one marked), `graph HOST` how many layers
+  decide a key, deviations `P.S.KEY`. Fixture `tests/fixtures/graphs/keys.json`
+  (`nix/compiler/tests/repo-keys`).
+- `spec` with the Nix spec giving part of a `keys` map refuses only Nix's keys
+  (`graph_from_nix`), since the two sides join. The scope warning's alternative for a
+  `keys` map is a `set P.S.KEY` per key that changes, and reason `keys` when a key
+  would go away.
 - Set and role ops for `spec`, `spec batch`, ops and `spec replay` (SPEC §1.4, §1.6):
   `new-set set:S [DESCRIPTION]` (creates `sets/S.toml`, registered with
   `--intent-to-add`; `graph_bad_name`, `graph_name_taken`, `graph_set_exists`),
@@ -61,6 +83,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- tomledit keeps a list written one item per line in that layout when its items
+  change (SPEC §1.5): attaching and then detaching a name, or `add` then `remove`,
+  gives the file back byte for byte instead of rewriting the list on one line. The
+  lines of the items that stay keep their comments; a new item gets a line after the
+  last one; the trailing comma style is kept. `ops infer` calls such item edits exact.
 - README (English and Spanish) rewritten for people who do not know the project: the
   problem, the core ideas, a quick start with the template, the commands and the
   status.

@@ -265,6 +265,19 @@ Lists declared as a sum (`merge = "union"`) have no conflicts: each layer adds i
 items. That way several sets can hang packages on the same list without stepping
 on each other.
 
+Maps declared key by key (`merge = "keys"`, for attribute sets) apply the same rule
+to each key: every layer adds its keys, and for each key the nearest layer that gives
+it decides. The general stays and the specific adds to it: a default that themes the
+panel, a set that themes the editor and a user who changes only the terminal give a
+map with all three, and on one machine the user can change the terminal again
+without restating the rest. Two sets that do not contain each other and give the
+same key different values are a conflict on that key, settled as any other; a file
+overriding a set's key is a deviation of that key. No layer removes a key a farther
+one gives, as no layer removes an item from a `union` list: what is general cannot
+be erased from below by accident. A primitive whose keys must be switchable off says
+so in its value type (a value it reads as "none"), and one whose map is decided whole
+by the nearest layer keeps `merge = "single"`.
+
 An own file changing a value from a set is neither an error nor a warning: it is a
 legitimate decision of that machine, and it is recorded as a **deviation** (§6) so
 that it can be seen.
@@ -464,10 +477,10 @@ A Nix entry and its TOML file are **the same level**, not two layers. If Nix wer
 layer above or below TOML, the order would become a hidden rule about which one
 "wins", and moving a value from one source to the other would change its meaning.
 Instead they are joined: lists of names (`use`, `off`, `users`) and `union` slots
-add up, tables join key by key (a set in `take`, a role, a slot in `from`), and a
-value both give differently (a `single` slot, a set's description, the same key of
-`take`) is an error (`source_conflict`), the same way two sets that disagree are a
-conflict (§5). Neither wins by position.
+add up, tables join key by key (a set in `take`, a role, a slot in `from`, a `keys`
+map), and a value both give differently (a `single` slot, a set's description, the
+same key of `take` or of a `keys` map) is an error (`source_conflict`), the same way
+two sets that disagree are a conflict (§5). Neither wins by position.
 
 The Nix side is checked like a file of its kind, on its own, so its mistakes are
 reported against the attribute and the line where they are written, not against a
@@ -479,7 +492,8 @@ machine, user and set (`spec_files`), and what Nix gives each file (`nix_spec`).
 The CLI edits only TOML: Nix is code, and rewriting it safely is not possible in
 general. An edit that would change, repeat or remove what Nix decides is refused
 (`graph_from_nix`), pointing at the attribute to change by hand; what joins (a
-`union` item, a name in `use`) can still be added in TOML.
+`union` item, a name in `use`, a key of a `keys` map Nix does not give) can still be
+added in TOML.
 
 ## 12. `legacy`: adopting before migrating
 

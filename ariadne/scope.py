@@ -19,7 +19,8 @@ the graph with the edit applied (in a scratch checkout, never the caller's files
 comparing it with the graph before (`diff.py`): the destinations with a change entry,
 folded as above. An alternative is a narrow edit in one destination's own file: a cut
 (`off NODE`) for `off`/`detach`, an override (`set P.S VALUE`, VALUE read from the
-evaluated graph) for `unset`/`remove`. A small Python model of reachability
+evaluated graph; for a `keys` map, `set P.S.KEY VALUE` per key that changes) for
+`unset`/`remove`. A small Python model of reachability
 (`scope_heuristic.py`) may only *propose* cuts, and drop those it already knows switch
 off more (`not_equal`); every alternative offered is **verified** by evaluating the
 graph with it and checking with `diff.py` that it changes its destination exactly as
@@ -207,7 +208,7 @@ def _propose(before, after, wide: dict, dest: str, raw: list[str], changes: dict
         if scope_heuristic.cut_matches(before, wide, cut, raw) is False:
             return None, "not_equal"
         return [cut], None
-    ref = ".".join(args[0].split(".")[:2])  # a map key's alternative sets the whole map there
+    ref = ".".join(args[0].split(".")[:2])  # a `single` map key's alternative sets the whole map there
     meta = _slot_meta(before, ref)
     if meta.get("merge") == "union":
         return None, "union"
@@ -221,10 +222,30 @@ def _propose(before, after, wide: dict, dest: str, raw: list[str], changes: dict
             if not _slot_after(after, r, ref).get("defined", True):
                 return None, "unpredictable"
             try:
-                ops.append({"op": "set", "target": r, "args": [ref, tomledit.format_value(v["to"])]})
+                if meta.get("merge") == "keys":
+                    sets = _key_sets(r, ref, v["from"], v["to"])
+                    if sets is None:
+                        return None, "keys"
+                    ops += sets
+                else:
+                    ops.append({"op": "set", "target": r, "args": [ref, tomledit.format_value(v["to"])]})
             except tomledit.TomlEditError:
                 return None, "unpredictable"
     return ops, None
+
+
+def _key_sets(target: str, ref: str, before, after) -> list[dict] | None:
+    """The edits of `target`'s file that turn a `keys` map from `before` into `after`: a
+    `set P.S.KEY` per key that changes (the whole map when a key is not bare). None when
+    a key goes away: a nearer layer overrides a key, it cannot remove one."""
+    before = before if isinstance(before, dict) else {}
+    after = after if isinstance(after, dict) else {}
+    if any(k not in after for k in before):
+        return None
+    changed = [k for k in sorted(after) if k not in before or _canon(before[k]) != _canon(after[k])]
+    if not all(tomledit.BARE_KEY.match(k) for k in changed):
+        return [{"op": "set", "target": target, "args": [ref, tomledit.format_value(after)]}]
+    return [{"op": "set", "target": target, "args": [f"{ref}.{k}", tomledit.format_value(after[k])]} for k in changed]
 
 
 def _for_here(items: list, here: str | None) -> list:

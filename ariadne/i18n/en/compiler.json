@@ -4,6 +4,7 @@
   "compiler.bad_default": "{where}: the default of `{slot}` is not {type}",
   "compiler.bad_merge": "{where}: `{slot}` has merge `{merge}` (valid: {valid})",
   "compiler.union_not_list": "{where}: `{slot}` merges by union, so its type must be a list",
+  "compiler.keys_not_map": "{where}: `{slot}` merges by keys, so its type must be an attribute set (attrsOf …, lazyAttrsOf … or attrs)",
   "compiler.no_name": "{where}: `{key}` is missing",
   "compiler.reserved_name": "{where}: `{name}` is a reserved name ({reserved})",
   "compiler.bad_kind": "{where}: kind `{kind}` (valid: {valid})",

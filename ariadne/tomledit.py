@@ -2,7 +2,8 @@
 
 Only what spec files use: top-level keys, `[table]` and, for a map slot, `[table.sub]`
 (two bare keys), with bare keys inside. A map is written as such a subtable or as an
-inline table (`{ key = "value" }`), which `format_value` writes on one line. Every edit
+inline table (`{ key = "value" }`), which `format_value` writes on one line. A list
+written one item per line keeps that layout when its items change (`_relist`). Every edit
 is checked: the new text is parsed again and must equal the old data with exactly that
 change. If it does not (dotted keys, deeper tables, anything this editor does not
 understand), the edit is refused instead of written.
@@ -159,6 +160,11 @@ def _apply(text: str, table: str | None, key: str, value, remove: bool) -> str:
     new = f"{key} = {format_value(value)}"
     if found:
         e = found[0]
+        if isinstance(value, list) and value and e["end"] > e["start"] + 1:
+            relaid = _relist(lines[e["start"]:e["end"]], value)
+            if relaid is not None:  # a list written one item per line stays so
+                lines[e["start"]:e["end"]] = relaid
+                return "".join(lines)
         m = _KEY.match(lines[e["start"]])
         indent = m.group(1)
         comment = ""
@@ -197,6 +203,82 @@ def _apply(text: str, table: str | None, key: str, value, remove: bool) -> str:
     if table is None and at + 1 < len(lines) and _ANY_HEADER.match(lines[at + 1]):
         lines.insert(at + 1, "\n")  # keep a blank line before the first table
     return "".join(lines)
+
+
+_OPEN = re.compile(r"^\[\s*(#.*)?$", re.S)
+_CLOSE = re.compile(r"^\s*\]\s*(#.*)?$", re.S)
+_ITEM = re.compile(r"^(\s*)(.*?)(\s*,)?(\s*)$", re.S)
+
+
+def _same(a, b) -> bool:
+    """Equal as TOML values: `1` and `true` differ."""
+    return type(a) is type(b) and a == b
+
+
+def _relist(entry: list[str], value: list) -> list[str] | None:
+    """The lines of a list written one item per line (`key = [`, an item a line, each
+    with its own comment, `]`) holding `value` instead: the lines of the items it keeps,
+    in their order, unchanged but for the comma; the lines of the items it drops
+    removed; new items added after the last item, in the list's indentation; the old
+    last item's trailing comma (or its absence) kept for the new last one. Comment and
+    blank lines stay. None when the entry has another shape (the caller writes the
+    list on one line)."""
+    m = _KEY.match(entry[0])
+    if not m or not _OPEN.match(m.group(4).rstrip("\n")) or not _CLOSE.match(entry[-1].rstrip("\n")):
+        return None
+    middle, items = [], []  # middle: (line, item or None)
+    for line in entry[1:-1]:
+        text = line.rstrip("\n")
+        if not text.strip() or text.lstrip().startswith("#"):
+            middle.append((line, None))
+            continue
+        depth, at = _scan(text)
+        code, comment = (text, "") if at is None else (text[:at], text[at:])
+        lead, literal, comma, gap = _ITEM.match(code).groups()
+        if depth != 0 or not literal:
+            return None
+        try:
+            parsed = tomllib.loads(f"v = {literal}")["v"]
+        except tomllib.TOMLDecodeError:
+            return None  # several items on a line, or a value split over lines
+        if isinstance(parsed, (list, dict)):
+            return None
+        item = {"lead": lead, "literal": literal, "comma": bool(comma), "gap": gap, "comment": comment, "value": parsed}
+        middle.append((line, item))
+        items.append(item)
+    trailing = items[-1]["comma"] if items else True
+    indent = items[0]["lead"] if items else m.group(1) + "    "
+    # Keep the old items that start `value`, in order; the rest of `value` is new.
+    j, kept = 0, []
+    for item in items:
+        if j < len(value) and _same(item["value"], value[j]):
+            kept.append(item)
+            j += 1
+    if not kept and items:
+        return None  # nothing of the old list stays: write it anew
+    fresh = [{"lead": indent, "literal": format_value(x), "comma": True, "gap": "", "comment": ""} for x in value[j:]]
+    last = max((n for n, (_, it) in enumerate(middle) if it is not None), default=-1)
+    rows = []
+    for n, (line, it) in enumerate(middle):
+        if it is None or any(it is k for k in kept):
+            rows.append((line, it))
+        if n == last:
+            rows += [(None, f) for f in fresh]
+    if last < 0:
+        rows += [(None, f) for f in fresh]
+    order = [it for _, it in rows if it is not None]
+    out = [entry[0]]
+    for line, it in rows:
+        if it is None:
+            out.append(line)
+            continue
+        comma = trailing if it is order[-1] else True
+        if line is not None and comma == it["comma"]:
+            out.append(line)
+        else:
+            out.append(f"{it['lead']}{it['literal']}{',' if comma else ''}{it['gap']}{it['comment']}\n")
+    out.append(entry[-1] if entry[-1].endswith("\n") else entry[-1] + "\n")
+    return out
 
 
 def _expected(data: dict, table: str | None, key: str, value, remove: bool) -> dict:

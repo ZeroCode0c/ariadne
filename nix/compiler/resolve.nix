@@ -4,7 +4,7 @@
 let
   inherit (builtins) attrNames concatMap elem filter head length toJSON;
   inherit (self) files M fileOf setFile fileKindOf err warn format names arrow isNameList
-    isUnion nameList catalog leaks validateCatalog conformanceReport checkFile checkSets
+    isUnion isKeys nameList catalog leaks validateCatalog conformanceReport checkFile checkSets
     nodesOf walk sourceDefault sourceFile sourceSet fromSets fromFile resolveSlot diagnose
     resolve setData mergeSources nixLayers roleSets roleView roleHostsWith roleTakes;
 in
@@ -32,39 +32,70 @@ in
 
   # Joins a slot's layers. Union: all add up. Single: the nearest decides; among sets, a
   # set beats the sets it contains; two that do not contain each other and disagree,
-  # with no file above them, are a conflict.
+  # with no file above them, are a conflict. Keys: the same rule for each key of a map,
+  # among the layers that give that key (`decide`), so every layer adds its keys.
   resolveSlot = { cs, np, h, s, layersIn, ownFile }:
     let
-      fromSetsL = filter (a: a.level == 1) layersIn;
-      dominated = a: lib.any (b: b.set != a.set && elem a.set (cs.contains.${b.set} or [ ])) fromSetsL;
-      nearestSets = filter (a: !(dominated a)) fromSetsL;
-      fileLayers = filter (a: a.level > 1) layersIn;
-      layers = lib.optional (s ? default) { level = 0; value = s.default; source = sourceDefault; }
-        ++ lib.sort (a: b: a.level < b.level) layersIn;
+      # The rule of the nearest, over `ls` (the layers that give the value or key) and
+      # `valueOf` (what each gives): the winner, the nearest sets, the file above them.
+      decide = ls: valueOf:
+        let
+          fromSetsL = filter (a: a.level == 1) ls;
+          dominated = a: lib.any (b: b.set != a.set && elem a.set (cs.contains.${b.set} or [ ])) fromSetsL;
+          nearestSets = filter (a: !(dominated a)) fromSetsL;
+          fileLayers = filter (a: a.level > 1) ls;
+          topFile = if fileLayers == [ ] then null else lib.last (lib.sort (a: b: a.level < b.level) fileLayers);
+          setValues = lib.unique (map valueOf nearestSets);
+        in {
+          inherit nearestSets topFile setValues;
+          conflict = topFile == null && length setValues > 1;
+          winner =
+            if topFile != null then topFile
+            else if nearestSets != [ ] then head nearestSets
+            else lib.findFirst (a: a.level == 0) null ls;
+        };
+      # Each layer numbered, so a key's winner is named by its place.
+      layers = lib.imap0 (i: a: a // { i = i; }) (
+        lib.optional (s ? default) { level = 0; value = s.default; source = sourceDefault; }
+        ++ lib.sort (a: b: a.level < b.level) layersIn);
       union = isUnion s;
-      topFile = if fileLayers == [ ] then null else lib.last (lib.sort (a: b: a.level < b.level) fileLayers);
-      setValues = lib.unique (map (a: a.value) nearestSets);
-      conflict = !union && topFile == null && length setValues > 1;
-      winner =
-        if topFile != null then topFile
-        else if nearestSets != [ ] then head nearestSets
-        else if s ? default then head layers
-        else null;
+      keys = isKeys s;
+      one = decide layers (a: a.value);
+      # Keys: a value that is not a map (a broken default; files are type-checked) gives no keys.
+      mapOf = a: if builtins.isAttrs a.value then a.value else { };
+      allKeys = lib.sort (x: y: x < y) (lib.unique (concatMap (a: attrNames (mapOf a)) layers));
+      perKey = lib.genAttrs allKeys (k: decide (filter (a: mapOf a ? ${k}) layers) (a: a.value.${k}));
+      keysOf = a: filter (k: perKey.${k}.winner.i == a.i) allKeys;
+      # A file deciding against its sets is a deviation, not a warning (DESIGN §5).
+      deviates = d: valueOf: d.topFile != null && d.nearestSets != [ ] && !(elem (valueOf d.topFile) d.setValues);
+      deviationOf = d: valueOf: {
+        ref = "${np}.${h}"; value = valueOf d.topFile; set_value = valueOf (head d.nearestSets);
+        set = (head d.nearestSets).set; file = d.topFile.source.path;
+      };
+      conflictError = ref: d: valueOf: err "conflict" ownFile (M "compiler.conflict" {
+        inherit ref; values = lib.concatMapStringsSep ", " (a: "${a.set} = ${toJSON (valueOf a)}") d.nearestSets; file = ownFile;
+      });
+      clean = a: removeAttrs a [ "set" "i" ];
     in {
       defined = layers != [ ];
       value =
         if layers == [ ] then null
         else if union then lib.unique (concatMap (a: a.value) layers)
-        else winner.value;
-      layers = map (a: removeAttrs (a // { wins = union || a == winner; }) [ "set" ]) layers;
-      # A file deciding against its sets is a deviation, not a warning (DESIGN §5).
-      deviation = lib.optionalAttrs (!union && topFile != null && nearestSets != [ ] && !(elem topFile.value setValues)) {
-        ref = "${np}.${h}"; value = topFile.value; set_value = (head nearestSets).value;
-        set = (head nearestSets).set; file = topFile.source.path;
-      };
-      errors = lib.optional conflict (err "conflict" ownFile (M "compiler.conflict" {
-        ref = "${np}.${h}"; values = lib.concatMapStringsSep ", " (a: "${a.set} = ${toJSON a.value}") nearestSets; file = ownFile;
-      }));
+        else if keys then lib.mapAttrs (k: d: d.winner.value.${k}) perKey
+        else one.winner.value;
+      layers =
+        if keys then map (a: let ks = keysOf a; in clean a // { wins = ks != [ ]; keys = ks; }) layers
+        else map (a: clean a // { wins = union || a.i == one.winner.i; }) layers;
+      deviations =
+        if union then [ ]
+        else if keys then concatMap (k: let d = perKey.${k}; v = a: a.value.${k}; in
+          lib.optional (deviates d v) (deviationOf d v // { key = k; })) allKeys
+        else lib.optional (deviates one (a: a.value)) (deviationOf one (a: a.value));
+      errors =
+        if union then [ ]
+        else if keys then concatMap (k: let d = perKey.${k}; in
+          lib.optional d.conflict (conflictError "${np}.${h}.${k}" d (a: a.value.${k}))) allKeys
+        else lib.optional one.conflict (conflictError "${np}.${h}" one (a: a.value));
     };
 
   # diagnose: the pure function the tests exercise. Reads no file and never throws.
@@ -136,7 +167,7 @@ in
       hostValues = lib.mapAttrs (_: lib.mapAttrs (_: r: r.value)) hostDetail;
 
       slotErrors = detail: concatMap (np: concatMap (h: detail.${np}.${h}.errors) (attrNames detail.${np})) (attrNames detail);
-      deviationsOf = detail: concatMap (np: concatMap (h: let d = detail.${np}.${h}.deviation; in lib.optional (d != { }) d) (attrNames detail.${np})) (attrNames detail);
+      deviationsOf = detail: concatMap (np: concatMap (h: detail.${np}.${h}.deviations) (attrNames detail.${np})) (attrNames detail);
 
       missing = isOn: where: detail: concatMap (np:
         lib.optionals (isOn np) (concatMap (h:
@@ -188,7 +219,11 @@ in
                   sl = byName.${np}.slots.${h};
                   asked = cs.checked.${s}.values.${np}.${h};
                   has = hostValues.${np}.${h};
-                  met = if isUnion sl then lib.all (x: elem x has) asked else has == asked;
+                  # Union: every item there; keys: every key there with that value.
+                  met =
+                    if isUnion sl then lib.all (x: elem x has) asked
+                    else if isKeys sl && builtins.isAttrs asked && builtins.isAttrs has then lib.all (k: has ? ${k} && has.${k} == asked.${k}) (attrNames asked)
+                    else has == asked;
                   r = ownTree.reached.${s};
                 in
                 lib.optional (sl.scope == "host" && !met)

@@ -5,7 +5,7 @@ let
   inherit (builtins) attrNames attrValues concatStringsSep isAttrs isInt isList isString toJSON;
   inherit (self) files scopes kinds ownedKinds merges reserved catalogs readCatalog english
     local show M fileKinds fileOf setFile fileKindOf err warn format names arrow relative
-    isNameList isUnion nameList;
+    isNameList isUnion isKeys mapTypes nameList;
 in
 {
   # One vocabulary, on purpose: spec files and declarations always use these names.
@@ -20,7 +20,11 @@ in
   kinds = [ "fact" "policy" "package" "program" "service" "setting" ]
     ++ [ "legacy" ]; # an existing module as one node (legacy.nix)
   ownedKinds = [ "fragment" "effect" ];
-  merges = [ "single" "union" ];
+  # single: the nearest layer decides the value; union (lists): every layer adds its
+  # items; keys (attribute sets): every layer adds its keys, the nearest decides each key.
+  merges = [ "single" "union" "keys" ];
+  # The types `keys` merges: attribute sets (`attrsOf …`, `lazyAttrsOf …`, `attrs`).
+  mapTypes = [ "attrsOf" "lazyAttrsOf" "attrs" ];
   # Frame keys of the files and the namespace's own options: no node may be called like them.
   reserved = [ "users" "use" "off" "description" "host" "on" ]
     ++ [ "take" "roles" "from" ]; # T4: roles between machines (roles.nix)
@@ -66,5 +70,6 @@ in
   relative = path: lib.removePrefix (toString root + "/") (toString path);
   isNameList = v: isList v && lib.all isString v;
   isUnion = s: s.merge == "union";
+  isKeys = s: s.merge == "keys";
   nameList = v: if isNameList v then v else [ ];
 }

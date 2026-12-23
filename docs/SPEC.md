@@ -100,6 +100,10 @@ holds: the difference is a take its tree does not reach, or of an unknown set or
 `nix_spec` entries gain `take` (a host's, the same shape) and `description` (a set's),
 only when the Nix spec gives them.
 
+**Within 2, for maps merged key by key** (`merge = "keys"`, §2.2): the catalog's `merge`
+gains the value `keys`; on such a slot each `Layer` has `keys`, and a deviation of one
+of its keys has `key` (below). Other slots' layers and deviations have neither field.
+
 ```json
 {
   "schema": 2,
@@ -172,7 +176,8 @@ only when the Nix spec gives them.
   host's, the user's, `on/<host>.toml` or a set's). `off_by_file`: a user's own
   `off`, per file (`off` is both together); `use_by_file` the same for `use`. `own_sets`: the sets the
 user brings through their own `use`, even when the host brings them too.
-  `deviations`: values the own file decides against its sets. A role's part (§2.7)
+  `deviations`: values the own file decides against its sets (on a `keys` slot, one per
+  key it decides against them, with `"key"`; `value` and `set_value` are that key's). A role's part (§2.7)
   appears in `tree` as node `<set>/<role>` with `kind: "role"`, never in `sets`. `used_by`: who
   uses a set (a host, or a user whose `own_sets` has it) and what each of them cuts below it.
 - `kind` ∈ `fact | policy | package | program | service | setting | legacy` (owned:
@@ -180,10 +185,15 @@ user brings through their own `use`, even when the host brings them too.
   one more field, `"legacy": {"files": [path…], "debt": N, "hosts": [host…]}`: the
   files it is made of (sorted, relative to the flake), its debt (their lines of code)
   and its `legacyOf`. Other entries do not have that field. `scope` ∈ `host | user | user@host`. `merge` ∈ `single`
-  (the nearest decides) | `union` (lists: every layer adds its items).
+  (the nearest decides) | `union` (lists: every layer adds its items) | `keys` (attribute
+  sets: every layer adds its keys, the nearest decides each key).
 - `Slot` = `{"value", "defined": bool, "layers": [Layer…]}`. `Layer` =
   `{"level", "value", "wins": bool, "source"}`; levels are 0 default < 1 set
-  < 2 own file < 3 the user's file for this machine. `source` is
+  < 2 own file < 3 the user's file for this machine. On a `keys` slot a layer's `value`
+  is the map it gives and it also has `"keys": [key…]`, the keys whose value it decides
+  (sorted; each key of the slot's `value` is in exactly one layer's `keys`), and `wins`
+  is whether it decides any; a layer that gives a key a nearer one overrides lists it
+  in `value` and not in `keys`. `source` is
   `{"kind": "default"}`, `{"kind": "file", "path"}`, `{"kind": "nix", "path",
   "line", "attr"}` (the value is written in the Nix spec, §2.6: `attr` is its
   attribute, `hosts.desktop.engine.x`, and `path`/`line` where it is written, either
@@ -223,11 +233,11 @@ user brings through their own `use`, even when the host brings them too.
 | Command | Text | `--json` |
 |---|---|---|
 | `graph` | one line per machine (ok or N errors, users, sets, active primitives) and where each set is used; exit 1 if a machine has errors | the whole document |
-| `graph HOST` | users, sets (with `via`), each active primitive with its values and their winning source (or, for `union`, how many layers add to it), off primitives, errors and warnings | `{"schema":2,"host",…the host object}` |
+| `graph HOST` | users, sets (with `via`), each active primitive with its values and their winning source (or, for `union`, how many layers add to it; for `keys`, how many decide a key), off primitives, errors and warnings | `{"schema":2,"host",…the host object}` |
 | `graph HOST PRIMITIVE` | every slot with scope, type, merge, description and values | `{"schema":2,"host","primitive":catalog entry,"active","values","user_values"}` |
 | `graph --sets` | each set: description, includes, values, where it is used | `{"schema":2,"sets","used_by":{set:[{"host","user","via","attached_in"}]}}` |
 | `check` | per machine: ok / errors / warnings; exit 1 if any error | `{"schema":2,"ok","hosts":{H:{"ok","errors","warnings"}}}` |
-| `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓ | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
+| `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓; for a `keys` map, key by key (each key's value and the layers that give it, the one that decides it marked ✓), then the layers that give no key | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
 | `diff --graphs A B [--host H]` | what changes from A to B, summary first (§1.7) | the diff document (§1.7) |
 | `diff REV1 [REV2] [--host H]` | the same between two revisions of the flake, or a revision and the working tree (§1.7) | the diff document with `revs` |
 | `commands` | the subcommands, one per line (§1.8) | `{"schema":2,"version","commands","cache"}` |
@@ -265,7 +275,8 @@ name Nix already lists and `detach`/`on` of one only Nix lists, `describe` of a 
 Nix entry gives a `description`, `take` of a role the Nix entry already takes and `untake`
 of one only it takes, and `rm-set` of a set the Nix spec defines at all (removing the
 TOML file would not remove the set). What joins it stays writable: new items of a
-`union` slot or list, `set` of a `union` slot, other slots, other roles.
+`union` slot or list, `set` of a `union` slot, keys of a `keys` map Nix does not give,
+other slots, other roles.
 
 Before writing: the target must exist (`graph_unknown_host`, a user must be
 hosted somewhere, `graph_unknown_user`), the slot must exist and its scope be in
@@ -275,12 +286,17 @@ nothing is `graph_noop` (with `--idempotent`, status `already`: below).
 
 **Map slots.** A slot whose type is an attribute set (the catalog's `type` says
 "attribute set", as `attrsOf str` does) can be edited one key at a time with `P.S.KEY`
-(KEY a bare key), or set whole with an inline table. A map is one value (`single`): the
+(KEY a bare key), or set whole with an inline table. A `single` map is one value: the
 nearest layer that gives it decides it whole, so a file that gives one key gives the
-map. `set`/`unset` of `P.S.KEY` is `graph_not_a_map` on a slot that is not a map, or
+map. A `keys` map (§2.2) joins every layer key by key, so a file that gives one key
+adds it to what the farther layers give (`explain` shows the result). `set`/`unset` of
+`P.S.KEY` is `graph_not_a_map` on a slot that is not a map, or
 when the file's `P.S` holds something other than a table; the Nix spec
-giving the map at all is `graph_from_nix` for `set`, and for an `unset` of a key the
-file does not give. The key goes where the file has the map: rewritten in place in an
+giving a `single` map at all is `graph_from_nix` for `set`, and for an `unset` of a key
+the file does not give. For a `keys` map only the keys the Nix spec gives are Nix's
+(the two sides join key by key, §2.6): `set` of such a key, and `unset` of one the file
+does not give, are `graph_from_nix`; a whole `set P.S {…}` is refused only when it
+shares a key with Nix's map. The key goes where the file has the map: rewritten in place in an
 inline table (`apps = { kitty = "pywal" }`, its trailing comment kept), or as a line of
 its own in a `[P.S]` subtable (comments kept); a map the file does not give yet becomes
 a `[P.S]` subtable right after `[P]` (at the end without `[P]`). Removing the last key
@@ -508,7 +524,9 @@ broken build).
 affected destination's **own** file: `off NODE` there for `off`/`detach`, and for
 `unset`/`remove`, `set P.S VALUE` there with VALUE the TOML literal of the value the
 evaluated graph gives the slot (for a user-scope slot under `host:H`, one `set` per
-user on H whose value changes). `untake` has none (who holds a role is a fact about
+user on H whose value changes); for a `keys` map, one `set P.S.KEY VALUE` per key whose
+value changes (the whole map when a changed key is not a bare key), and none when a
+key goes away. `untake` has none (who holds a role is a fact about
 several machines, not one file's): each affected destination is `unmatched` with
 `unverified`. A small Python model of reachability may only
 **propose** cuts (and leave out one it knows would switch off more); every alternative
@@ -538,7 +556,7 @@ result, `[]` when there is none; a batch: one per edit, with its `index`):
 - `alternative`: the verified edits, sorted by destination.
 - `unmatched`: affected destinations (only `here`'s with `--here`) with no such edit,
   and why (`reason`, English): `union` (a `union` list cannot lose an item from a nearer
-  file: every layer adds), `unpredictable` (the slot would be left without a value, or
+  file: every layer adds), `keys` (a `keys` map cannot lose a key from a nearer file), `unpredictable` (the slot would be left without a value, or
   in a conflict), `user_scope` (the cut would be a user's cut of a node without a home
   half, which `spec` refuses), `not_equal` (the model knows the cut would also switch
   off what arrives by another path), `unverified` (no edit the compiler confirms: the
@@ -565,8 +583,13 @@ set (to ask them) is not in the graph yet; when it is, the warning gains `owners
 ### 1.5 Editing TOML (`ariadne/tomledit.py`)
 
 Spec files are small and hand-written, so edits keep their comments and layout:
-a replaced one-line value keeps its trailing comment, a new key goes after the
-table's last key, a new top-level key stays above the first table (with a blank
+a replaced one-line value keeps its trailing comment, a list written one item per
+line (`key = [`, an item a line, `]`) stays so when its items change (the lines of
+the items it keeps, with their comments, stay as they are but for the comma; a
+dropped item's line goes; a new item gets a line after the last one, in the list's
+indentation; the last item keeps the old last item's trailing comma or its absence;
+emptied, or keeping none of its items, it is written on one line), a new key goes
+after the table's last key, a new top-level key stays above the first table (with a blank
 line before it), a new table goes at the end, and a new `[P.S]` subtable (a map slot)
 right after `[P]`'s own lines, with a blank line before it. Only bare keys, top-level,
 `[table]` and `[table.sub]` (two bare keys); a map value is written as an inline table
@@ -806,7 +829,7 @@ a tool that commits (nixctl) can put them in trailers. It reads Git and the file
 | `reorder` | a list kept its items in another order, or (`use`/`off`) its new order cannot be reached by appending and removing |
 | `cannot_apply` | an inferred op cannot be applied to REV's file (`ops_cannot_edit`…) |
 | `data` | replaying gives other data: an explicit empty `use = []`/`off = []`, an empty new host or user file, `description = ""` (an empty TEXT removes the key) |
-| `format` | replaying gives the same data but other bytes: comments, spacing, blank lines, the order of keys or tables, a multi-line list rewritten |
+| `format` | replaying gives the same data but other bytes: comments, spacing, blank lines, the order of keys or tables, a list written in another layout (a one-line list now one item per line, a new item in the middle of its lines) |
 
 - **How a file's ops are found** (from the data of both sides, `tomllib`): a set file
   that is new starts with `new-set S`, with its `description` when that is the file's
@@ -908,7 +931,8 @@ working tree is never cached (it has no commit).
   list its values: only slots both sides resolve are compared.
 - `values`: each `primitive.slot` whose value (or whether it is defined: an undefined
   value reads as null) differs, sorted by slot. `before` / `after` are the winning
-  layers on each side (one, or every adding layer of a `union` slot), each `{level,
+  layers on each side (one, or every adding layer of a `union` slot, or every layer
+  that decides a key of a `keys` map), each `{level,
   kind, file}` with `file` the source's `path` (null for a default) and, when the
   source carries them, `attr`, `line`, `set`, `role`.
 - `roles` (per destination, hosts only): `{set, role}` the host holds now and did not
@@ -1115,7 +1139,7 @@ and `<name>/home.nix`.
 | `kind` | `fact`, `policy`, `package`, `program`, `service`, `setting`, `legacy` |
 | `slots.<s>` | `{ scope; type; default?; merge?; description?; }` |
 | `scope` | `host`, `user`, `user@host` |
-| `merge` | `single` (default) or `union` (lists only) |
+| `merge` | `single` (default), `union` (lists only) or `keys` (attribute sets only: `attrsOf …`, `lazyAttrsOf …`, `attrs`) |
 | `owns.<o>` | `{ kind = "fragment" \| "effect"; into?; description?; }` — node `<name>/<o>` |
 | `needs` | primitives that must be on wherever this one is |
 | `legacyOf` | only and always for `legacy`: the hosts it may be used on (a non-empty list) |
@@ -1174,12 +1198,23 @@ Every other key is a `[primitive]` table of slot values.
   half, the user's `use` turns that half on for them (the system half stays
   the host's). Values a
   user's own sets give to host-scope slots must match the host's (lists: every
-  item present).
+  item present; `keys` maps: every key present with that value).
 - **The nearest decides.** Defaults < sets < own file < the user's file for the
   machine. Among sets, a set beats the sets it contains; two sets that do not
   contain each other and disagree are a `conflict`, which any file or set above
   both settles. An own file deciding against its sets is a deviation (in the
   graph), not a warning. `union` lists add every layer's items.
+- **Maps key by key** (`merge = "keys"`). Every layer adds its keys and, for each key,
+  the nearest layer that gives it decides, with the rule above among the layers that
+  give that key: a set beats the sets it contains, two sets that do not contain each
+  other and give the key different values are a `conflict` on `P.S.KEY` (one error per
+  such key; the other keys still resolve), and a file deciding a key against its sets
+  is a deviation of that key. A file adding a key no set gives is not a deviation. An
+  empty map adds nothing. **No layer removes a key** a farther one gives (as no layer
+  removes a `union` item): to let a key be switched off, the primitive's value type
+  has a value it reads as "none" (a nearer layer overrides the key with it); a map the
+  nearest layer must decide whole is `merge = "single"`. `merge = "keys"` on a type
+  that is not an attribute set is a `catalog` error.
 - Every file is checked against the declared slots (unknown primitive, slot or
   node; a table that is not one; wrong type; wrong scope, saying which file it
   goes in). Sets are checked even when unused; each cycle is reported once. All
@@ -1239,17 +1274,19 @@ code in the graph stays the English one.
 `checks.<system>.compiler`) returns the names of the failing tests. Exhaustive
 where it can be: scope (every slot of every test primitive in each kind of
 file, against a table written apart from the compiler), precedence over every
-subset of layers, and a cut at every node of a nested tree (against an
+subset of layers (and, for a `keys` map, per key), and a cut at every node of a nested tree (against an
 independent reachability oracle); the suite runs in each language. A fixture
 repo (`nix/compiler/tests/repo`) covers files on disk → graph and modules, and
 its graph is the CLI's fixture (`tools/make-graph-fixture.sh` →
-`tests/fixtures/graph.json`); with `repo-roles` (TOML and Nix) and the legacy case it is
-listed in `nix/compiler/tests/graphs.nix`, whose `fixtures` the script writes
+`tests/fixtures/graph.json`); with `repo-roles` (TOML and Nix), `repo-keys` (`keys`
+maps, TOML and Nix) and the legacy case it is listed in `nix/compiler/tests/graphs.nix`,
+whose `fixtures` the script writes
 (`tests/fixtures/graphs/`) and the suite checks are up to date. `tests/test_graph_schema.py`
 validates them, and every graph of `graphs.nix` when `nix` is at hand, against
 `docs/graph.schema.json` with a validator of its own (`tests/minischema.py`, the subset
 the schema uses: no dependency). The Nix source (§2.6) is tested by property: one spec sent whole
-to TOML, whole to Nix, to both, or split piece by piece (frame keys, slots, list items)
+to TOML, whole to Nix, to both, or split piece by piece (frame keys, slots, list items,
+the keys of a `keys` map)
 gives the same values, nodes, errors and deviations; conflicts are checked per kind of
 file both ways round; `nix/compiler/tests/nix-only` is the fixture repo written only in
 Nix, whose graph equals the TOML one but for the sources.
@@ -1279,7 +1316,9 @@ unchanged:
   items are a set: their order is not part of the contract). A `single` slot both give
   with the same value is fine (two layers, the TOML one marked as winner); with
   different values it is `source_conflict`, the TOML value stays and only its layer
-  is listed. Two different `description`s of a set are `source_conflict` too.
+  is listed. A `keys` map joins key by key (each side its own layer, deciding its own
+  keys); a key both give with different values is `source_conflict` on `P.S.KEY`, and
+  then the TOML value of that key stays and the joined map is listed as the TOML layer. Two different `description`s of a set are `source_conflict` too.
 - **Checks.** The Nix side of each file is checked like a file of that kind, on its
   own; its errors name the attribute and where it is written
   (`hosts.desktop (spec.nix:3): …`), a scope error says which attribute the slot goes

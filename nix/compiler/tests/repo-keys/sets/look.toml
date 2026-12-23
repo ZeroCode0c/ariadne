@@ -1,0 +1,6 @@
+description = "A scheme for the desktop."
+use = ["palette"]
+
+[palette.apps]
+terminal = "warm"
+editor = "warm"

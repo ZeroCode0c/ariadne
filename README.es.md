@@ -51,7 +51,8 @@ comprueba y sabe explicar.
 - **Decide el más cercano, y `explain` lo enseña.** Valor por defecto < conjunto <
   archivo propio de la máquina o del usuario < archivo del usuario para una máquina. Dos
   conjuntos que no coinciden son un error, no un accidente del orden de una lista. Las
-  listas `union` suman todas las capas.
+  listas `union` suman todas las capas, y los mapas `keys` clave a clave: un archivo que
+  da una clave la añade al resto.
 - **Lo uniforme no se ve.** El grafo solo registra diferencias: qué máquina corta un
   nodo o cambia el valor de un conjunto (una *desviación*), y sugiere ordenar (un nodo
   que cortan todos los que usan un conjunto, un conjunto que nadie usa).

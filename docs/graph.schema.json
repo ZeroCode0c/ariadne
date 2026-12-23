@@ -467,6 +467,13 @@
         },
         "source": {
           "$ref": "#/$defs/source"
+        },
+        "keys": {
+          "description": "Only on a slot with merge `keys`: the keys of the map whose value this layer decides (sorted); `wins` is whether it decides any.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -610,6 +617,10 @@
             "string",
             "null"
           ]
+        },
+        "key": {
+          "description": "Only on a slot with merge `keys`: the key of the map the file decides against its sets; `value` and `set_value` are that key's.",
+          "type": "string"
         }
       },
       "required": [
@@ -676,7 +687,8 @@
         "merge": {
           "enum": [
             "single",
-            "union"
+            "union",
+            "keys"
           ]
         },
         "type": {

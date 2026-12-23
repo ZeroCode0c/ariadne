@@ -7,6 +7,7 @@ let
   mk = args: import ../. ({ inherit lib; language = "en"; namespace = "t"; } // args);
   repoPrims = [ ./repo/modules/engine ./repo/modules/tui ];
   rolePrims = [ ./repo-roles/modules/beacon ./repo-roles/modules/viewer ];
+  keysPrims = [ ./repo-keys/modules/palette ./repo-keys/modules/ports ];
   fixtures = {
     # the CLI's fixture: tests/fixtures/graph.json
     repo = (mk { root = ./repo; primitives = repoPrims; }).graph [ "desktop" "laptop" ];
@@ -17,6 +18,8 @@ let
     }).graph [ "desktop" "laptop" ];
     # roles, from TOML and from Nix (repo-roles/spec.nix)
     roles = (mk { root = ./repo-roles; primitives = rolePrims; spec = ./repo-roles/spec.nix; }).graph [ "desktop" "laptop" "media-box" "nas" "tv" ];
+    # maps merged key by key (merge = "keys"), from TOML and Nix (repo-keys/spec.nix)
+    keys = (mk { root = ./repo-keys; primitives = keysPrims; spec = ./repo-keys/spec.nix; }).graph [ "desktop" "laptop" ];
   };
 in
 {

@@ -10,7 +10,7 @@ parallel never picks the same name or edits the same lines.
 | Path | What it holds | Exports (names in `self`) |
 |---|---|---|
 | `nix/compiler/default.nix` | the arguments, how parts are joined, the public interface | — |
-| `nix/compiler/common.nix` | vocabulary (`files`, `scopes`, `kinds`, `ownedKinds`, `merges`, `reserved`, `fileKinds`), messages (`M`), errors (`err`, `warn`, `format`), small helpers | `files scopes kinds ownedKinds merges reserved catalogs readCatalog english local show M fileKinds fileOf setFile fileKindOf err warn format names arrow relative isNameList isUnion nameList` |
+| `nix/compiler/common.nix` | vocabulary (`files`, `scopes`, `kinds`, `ownedKinds`, `merges`, `reserved`, `fileKinds`), messages (`M`), errors (`err`, `warn`, `format`), small helpers | `files scopes kinds ownedKinds merges mapTypes reserved catalogs readCatalog english local show M fileKinds fileOf setFile fileKindOf err warn format names arrow relative isNameList isUnion isKeys nameList` |
 | `nix/compiler/catalog.nix` | loading and normalizing primitives, the name analysis of their code (`leaks`), `validateCatalog` | `checkWord normalizeSlot halvesOf levelOf normalizePrimitive nixFiles loadPrimitive catalog mentions codeOf hardHome leakCheck leaks validateCatalog` |
 | `nix/compiler/conformance.nix` | conformance and debt (`[pending]` and `[legacy]`) | `pendingKinds debtOf conformanceReport` |
 | `nix/compiler/spec.nix` | checking one spec file, the set files, the node table | `checkFile checkSets nodesOf` |
@@ -24,7 +24,7 @@ parallel never picks the same name or edits the same lines.
 | `nix/compiler/graph.nix` | the graph document (schema 2) | `toContract graph` |
 | `nix/compiler/tests/default.nix` | the Nix suite (`tools/test-compiler.sh`, `checks.compiler`) | — |
 | `nix/compiler/tests/graphs.nix` | the fixture graphs (`fixtures`, written by `tools/make-graph-fixture.sh`) and those only read live (`live`) | — |
-| `nix/compiler/tests/repo`, `repo-roles`, `nix-only` | fixture repos: TOML (with a legacy node), roles (TOML plus `spec.nix`), Nix only | — |
+| `nix/compiler/tests/repo`, `repo-roles`, `repo-keys`, `nix-only` | fixture repos: TOML (with a legacy node), roles (TOML plus `spec.nix`), maps merged by `keys` (TOML plus `spec.nix`), Nix only | — |
 | `docs/graph.schema.json` | the JSON Schema of the graph | — |
 | `docs/diff.schema.json` | the JSON Schema of `ariadne diff --json` (SPEC §1.7) | — |
 | `ariadne/graph.py` | the CLI's views, checks, explanations and edits; `run_edits` is the one path every edit takes (lock, `--expect`, `--base`, write and undo guarded by hashes) | — |
@@ -42,6 +42,7 @@ parallel never picks the same name or edits the same lines.
 | `tests/test_ops*.py` | ops: format and table (`test_ops.py`), commutation properties (`test_ops_props.py`), Git (`test_ops_git.py`) | — |
 | `tests/test_ops_infer.py` | `ops infer`: properties over random op sequences (exact means byte-identical replay), the reasons a change is not exact, and Git (working tree, `--staged`, untracked, intent-to-add, deletions, the round trip with `ops REV`) |
 | `tests/test_replay.py` | `spec replay`: properties of `classify` on texts, preconditions from the fixture graph, the CLI on a throwaway repository (fake loader, fake `nix` for the reference lock) | — |
+| `tests/test_keys_merge.py` | maps merged by `keys`: `explain` key by key and the host view on the `keys` fixture, `spec` against a Nix spec giving part of the map, the scope warning's per-key alternatives, and a throwaway flake end to end | — |
 | `tests/test_set_ops.py` | the set and role ops (`new-set`, `rm-set`, `describe`, `take`, `untake`): the file step, existence along a sequence, the commutation rows and `needs`, properties over sequences mixing every op, `spec` and `spec batch` on the fixture repos (`repo`, `repo-roles`), `--base` with a deleted file, `ops infer` round trips, replay with the dependency on `new-set`, the scope warning for `untake` | — |
 
 ## 2. Rules for changes

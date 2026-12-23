@@ -31,7 +31,7 @@ def test_the_schema_is_schema_2_like_the_cli():
 
 
 def test_the_fixtures_cover_every_new_kind():
-    assert set(FIXTURES) >= {"repo", "legacy", "roles"}
+    assert set(FIXTURES) >= {"repo", "legacy", "roles", "keys"}
     kinds = {p["kind"] for p in load("legacy")["catalog"]}
     assert "legacy" in kinds and load("legacy")["conformance"]["legacy"] == 1
     roles = load("roles")
@@ -84,7 +84,7 @@ def live():
 
 
 def test_every_live_graph_is_valid(live):
-    assert set(live) >= {"repo", "legacy", "roles", "nix-only", "twice", "with-errors"}
+    assert set(live) >= {"repo", "legacy", "roles", "keys", "nix-only", "twice", "with-errors"}
     for name, doc in live.items():
         assert errors(doc, SCHEMA_DOC) == [], name
 
@@ -92,6 +92,38 @@ def test_every_live_graph_is_valid(live):
 def test_the_committed_fixtures_are_what_the_compiler_gives(live):
     for name in FIXTURES:
         assert live[name] == load(name), f"{FIXTURES[name]} is stale: run tools/make-graph-fixture.sh"
+
+
+def test_the_keys_fixture_has_per_key_provenance():
+    """merge = "keys" (SPEC §2.2): its layers say which keys each decides, its
+    deviations which key; other slots' layers and deviations have neither field."""
+    doc = load("keys")
+    assert {s["merge"] for p in doc["catalog"] for s in p["slots"].values()} == {"keys"}
+    apps = doc["hosts"]["desktop"]["user_values"]["alice"]["values"]["palette"]["apps"]
+    assert [(x["source"]["kind"], x["keys"], x["wins"]) for x in apps["layers"]] == [
+        ("default", ["panel"], True), ("set", ["editor"], True), ("nix", ["viewer"], True),
+        ("file", [], False), ("file", ["terminal"], True)]
+    assert {k for x in apps["layers"] for k in x["keys"]} == set(apps["value"])
+    assert doc["hosts"]["desktop"]["deviations"][0]["key"] == "db"
+    for name in ("repo", "legacy", "roles"):
+        text = json.dumps(load(name))
+        assert '"keys":' not in text and '"key":' not in text, name
+
+
+@pytest.mark.parametrize("what,change", [
+    ("a merge that is not one", lambda d: d["catalog"][0]["slots"]["apps"].update(merge="deep")),
+    ("keys that are not names", lambda d: _keys_layer(d).update(keys=[1])),
+    ("keys that are not a list", lambda d: _keys_layer(d).update(keys="panel")),
+    ("a deviation key that is not a name", lambda d: d["hosts"]["desktop"]["deviations"][0].update(key=["db"])),
+])
+def test_the_schema_rejects_bad_keys_fields(what, change):
+    doc = copy.deepcopy(load("keys"))
+    change(doc)
+    assert errors(doc, SCHEMA_DOC), what
+
+
+def _keys_layer(doc):
+    return doc["hosts"]["desktop"]["user_values"]["alice"]["values"]["palette"]["apps"]["layers"][0]
 
 
 # --- the schema rejects what it should (and the validator works) ---------------------

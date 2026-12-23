@@ -116,6 +116,30 @@ def test_a_list_slot_prefers_items_and_falls_back_to_set():
     assert d["exact"] and d["ops"][0]["args"] == ["p.a", "1.0"]
 
 
+MULTI = 'users = ["u"]\nuse = [\n  "s1",  # first\n  "x",\n]\n\n[p]\nl = [\n  "one",\n  "two"\n]\n'
+
+
+def test_attaching_and_detaching_keep_a_multi_line_list():
+    """An item edit of a list written one item per line keeps that layout, so attaching
+    then detaching a name gives the file back byte for byte (SPEC §1.5)."""
+    path = "hosts/h/host.toml"
+    seq = [ops.canonical("attach", "host:h", ["z"]), ops.canonical("add", "host:h", ["p.l", "three"])]
+    texts, _ = ops.apply_all({path: MULTI}, seq)
+    assert texts[path] == MULTI.replace('  "x",\n', '  "x",\n  "z",\n').replace('  "two"\n', '  "two",\n  "three"\n')
+    back, _ = ops.apply_all(texts, [ops.canonical("detach", "host:h", ["z"]), ops.canonical("remove", "host:h", ["p.l", "three"])])
+    assert back[path] == MULTI
+
+
+@pytest.mark.parametrize("after, lines", [
+    (MULTI.replace('  "x",\n', '  "x",\n  "z",\n'), ["attach host:h z"]),
+    (MULTI.replace('  "s1",  # first\n', ""), ["detach host:h s1"]),
+    (MULTI.replace('  "two"\n', '  "two",\n  "three"\n'), ["add host:h p.l three"]),
+])
+def test_item_edits_of_a_multi_line_list_are_inferred_exactly(after, lines):
+    d = check("hosts/h/host.toml", MULTI, after)
+    assert d["exact"] and [ops._op_line(o) for o in d["ops"]] == lines, d
+
+
 @pytest.mark.parametrize("after,code", [
     (HOST.replace('["one", "two"]', '["two", "one"]'), "reorder"),
     (HOST.replace('use = ["s1", "x"]', 'use = ["x", "s1"]'), "reorder"),

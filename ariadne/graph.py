@@ -307,7 +307,8 @@ def _edge_lines(x, user=None) -> list[str]:
     for c in x.get("cuts", []):
         out.append(t("graph.cut_here", node=c["node"], via=" → ".join(c["via"]), file=c["file"]))
     for d in x.get("deviations", []):
-        out.append(t("graph.deviation", ref=d["ref"], value=_value(d["value"]), set=d["set"],
+        ref = f"{d['ref']}.{d['key']}" if "key" in d else d["ref"]  # one key of a `keys` map
+        out.append(t("graph.deviation", ref=ref, value=_value(d["value"]), set=d["set"],
                      set_value=_value(d["set_value"]), file=d["file"]))
     return out
 
@@ -340,6 +341,9 @@ def _slot_line(label: str, r, meta) -> str:
     if meta.get("merge") == "union":
         n = sum(1 for layer in r["layers"] if layer["value"])
         origin = t("graph.joined", n=n) if n else t("graph.joined_none")
+    elif _merges_keys(meta):
+        n = sum(1 for layer in r["layers"] if layer.get("keys"))
+        origin = t("graph.keys_from", n=n) if n else t("graph.joined_none")
     else:
         w = _winner(r)
         origin = source_text(w["source"]) if w else "-"
@@ -466,11 +470,37 @@ def _explain_cmd(args) -> int:
     layers = r.get("layers", []) if r else []
     if not layers:
         print("  " + t("graph.no_layers"))
+    if _merges_keys(meta):
+        for line in _key_lines(r.get("value") if r and r.get("defined") else None, layers):
+            print(line)
+        print("  " + t("graph.explain_keys"))
+        return 0
     for layer in layers:
-        mark = "✓" if layer.get("wins") else "·"
-        print(f"  {mark} {layer.get('level')}  {_value(layer.get('value')):<20}  {source_text(layer.get('source', {}))}")
+        print(_layer_line(layer, layer.get("value"), layer.get("wins")))
     print("  " + (t("graph.explain_union") if meta.get("merge") == "union" else t("graph.explain_single")))
     return 0
+
+
+def _layer_line(layer, value, wins, indent="  ") -> str:
+    mark = "✓" if wins else "·"
+    return f"{indent}{mark} {layer.get('level')}  {_value(value):<20}  {source_text(layer.get('source', {}))}"
+
+
+def _key_lines(value, layers) -> list[str]:
+    """A `keys` map, key by key: its value and every layer that gives the key, the one
+    that decides it (its `keys` names it) marked; then the layers that give no key."""
+    maps = [layer.get("value") if isinstance(layer.get("value"), dict) else {} for layer in layers]
+    keys = sorted(set(value or {}) | {k for m in maps for k in m})
+    lines = []
+    for k in keys:
+        lines.append(f"  {k} = " + (_value(value[k]) if isinstance(value, dict) and k in value else t("graph.undefined")))
+        lines += [_layer_line(layer, m[k], k in (layer.get("keys") or []), "    ")
+                  for layer, m in zip(layers, maps) if k in m]
+    empty = [layer for layer, m in zip(layers, maps) if not m]
+    if empty:
+        lines.append("  " + t("graph.explain_no_key"))
+        lines += [_layer_line(layer, layer.get("value"), False, "    ") for layer in empty]
+    return lines
 
 
 # --- editing -------------------------------------------------------------------------
@@ -513,6 +543,11 @@ def _is_list(meta) -> bool:
 def _is_map(meta) -> bool:
     """An attribute set slot (`attrsOf …`, `attrs`; the compiler's type description)."""
     return "attribute set" in str(meta.get("type", ""))
+
+
+def _merges_keys(meta) -> bool:
+    """A map merged key by key (`merge = "keys"`, SPEC §2.2): every layer adds its keys."""
+    return meta.get("merge") == "keys"
 
 
 OWNED_KINDS = ("fragment", "effect")
@@ -864,8 +899,13 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         whole = (data.get(prim) or {}).get(slot) if isinstance(data.get(prim), dict) else None
         mine = whole.get(k) if isinstance(whole, dict) else None
         theirs = ((nix or {}).get("values") or {}).get(prim, {}).get(slot)
-        # A map is one value (`single`): Nix giving it decides it all, as for `set`.
-        if theirs is not None and (op == "set" or mine is None):
+        if _merges_keys(meta) and isinstance(theirs, dict):
+            # Merged key by key: the TOML side joins Nix's per key (SPEC §2.6), so only
+            # the keys Nix gives are Nix's.
+            if k in theirs and (op == "set" or mine is None):
+                from_nix(ref)
+        # Otherwise a map is one value (`single`): Nix giving it decides it all, as for `set`.
+        elif theirs is not None and (op == "set" or mine is None):
             from_nix(slot_ref)
         if op == "set":
             if idempotent and mine is not None and _same(mine, value):
@@ -883,7 +923,9 @@ def plan_edit(doc, op: str, target: str, ref: str | None, value=None, *, repo: P
         theirs = ((nix or {}).get("values") or {}).get(prim, {}).get(slot)
         if theirs is not None:
             union = meta.get("merge") == "union"
-            if (op == "set" and not union) or (op == "unset" and mine is None) \
+            # A `keys` map joins Nix's key by key: a whole map sharing no key with it joins too.
+            joins = _merges_keys(meta) and isinstance(theirs, dict) and isinstance(value, dict) and not set(value) & set(theirs)
+            if (op == "set" and not union and not joins) or (op == "unset" and mine is None) \
                     or (op == "add" and value in theirs) or (op == "remove" and value in theirs and value not in (mine or [])):
                 from_nix(f"{ref}" + (f" ({value})" if op in ("add", "remove") else ""))
         if op == "set":

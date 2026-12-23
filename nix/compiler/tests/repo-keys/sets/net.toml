@@ -1,0 +1,6 @@
+description = "Database and cache."
+use = ["ports"]
+
+[ports.open]
+db = 5432
+cache = 6379

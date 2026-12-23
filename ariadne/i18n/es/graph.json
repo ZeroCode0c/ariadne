@@ -61,6 +61,12 @@
   "graph.no_layers": "Nada le da un valor.",
   "graph.explain_union": "Las listas se suman: cada capa añade sus elementos (✓).",
   "graph.explain_single": "Gana la capa más alta (✓): defecto 0 < conjunto 1 < archivo propio 2 < usuario en este equipo 3.",
+  "graph.explain_keys": "Los mapas se combinan clave a clave: en cada clave gana la capa más alta que la da (✓); una capa más cercana cambia una clave, nunca la quita.",
+  "graph.explain_no_key": "(no da ninguna clave)",
+  "graph.keys_from": {
+    "one": "clave a clave, de {n} capa",
+    "other": "clave a clave, de {n} capas"
+  },
   "graph.bad_target": "No es un destino: {target}. Usa host:NOMBRE, user:NOMBRE, user:NOMBRE@EQUIPO o set:NOMBRE.",
   "graph.wrong_scope": "{ref} es de alcance {scope} y no se puede escribir en un archivo de tipo {kind}. Va en: {where}",
   "graph.bad_file": "{path} no es TOML válido: {error}",

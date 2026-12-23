@@ -3,7 +3,7 @@
 { lib, self, primitives, ... }:
 let
   inherit (builtins) attrNames concatMap elem filter head length;
-  inherit (self) scopes kinds ownedKinds merges reserved M err names relative checkWord
+  inherit (self) scopes kinds ownedKinds merges mapTypes reserved M err names relative checkWord
     normalizeSlot halvesOf levelOf normalizePrimitive nixFiles loadPrimitive catalog
     mentions codeOf hardHome leakCheck leaks validateCatalog isLegacy legacyHalves legacyShape;
 in
@@ -90,7 +90,9 @@ in
             ++ lib.optional (s.merge == null)
               (e (M "compiler.bad_merge" { inherit where; slot = h; merge = toString s.mergeWord; valid = names merges; }))
             ++ lib.optional (s.merge == "union" && hasType && s.type.name != "listOf")
-              (e (M "compiler.union_not_list" { inherit where; slot = h; }));
+              (e (M "compiler.union_not_list" { inherit where; slot = h; }))
+            ++ lib.optional (s.merge == "keys" && hasType && !(elem s.type.name mapTypes))
+              (e (M "compiler.keys_not_map" { inherit where; slot = h; }));
           ofOwned = o: d:
             lib.optional (d.kind == null)
               (e (M "compiler.bad_owned_kind" { inherit where; node = d.id; kind = toString (d.kindWord or "-"); valid = names ownedKinds; }))

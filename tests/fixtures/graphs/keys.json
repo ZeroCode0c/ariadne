@@ -1,0 +1,767 @@
+{
+ "accepts": {
+  "host": [
+   "host"
+  ],
+  "set": [
+   "host",
+   "user",
+   "user@host"
+  ],
+  "user": [
+   "user"
+  ],
+  "user@host": [
+   "user",
+   "user@host"
+  ]
+ },
+ "catalog": [
+  {
+   "description": "A colour scheme per application.",
+   "halves": [
+    "user"
+   ],
+   "kind": "setting",
+   "level": "user",
+   "name": "palette",
+   "needs": [],
+   "owns": [],
+   "path": "modules/palette",
+   "slots": {
+    "apps": {
+     "default": {
+      "panel": "plain"
+     },
+     "description": "Scheme per application.",
+     "merge": "keys",
+     "required": false,
+     "scope": "user",
+     "type": "attribute set of string"
+    }
+   }
+  },
+  {
+   "description": "Named ports a machine opens.",
+   "halves": [
+    "system"
+   ],
+   "kind": "service",
+   "level": "host",
+   "name": "ports",
+   "needs": [],
+   "owns": [],
+   "path": "modules/ports",
+   "slots": {
+    "open": {
+     "default": {
+      "web": 80
+     },
+     "description": "Port per service.",
+     "merge": "keys",
+     "required": false,
+     "scope": "host",
+     "type": "attribute set of 16 bit unsigned integer; between 0 and 65535 (both inclusive)"
+    }
+   }
+  }
+ ],
+ "conformance": null,
+ "files": {
+  "host": "hosts/{host}/host.toml",
+  "set": "sets/{set}.toml",
+  "user": "users/{user}/user.toml",
+  "user@host": "users/{user}/on/{host}.toml"
+ },
+ "frame_keys": {
+  "host": [
+   "users",
+   "use",
+   "off",
+   "take"
+  ],
+  "set": [
+   "use",
+   "off",
+   "description",
+   "roles",
+   "from"
+  ],
+  "user": [
+   "use",
+   "off"
+  ],
+  "user@host": [
+   "use",
+   "off"
+  ]
+ },
+ "generator": "ariadne compiler",
+ "hosts": {
+  "desktop": {
+   "active": [
+    "palette",
+    "ports"
+   ],
+   "cuts": [],
+   "deviations": [
+    {
+     "file": "hosts/desktop/host.toml",
+     "key": "db",
+     "ref": "ports.open",
+     "set": "net",
+     "set_value": 5432,
+     "value": 6000
+    }
+   ],
+   "errors": [],
+   "file": "hosts/desktop/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [],
+   "sets": [
+    {
+     "attached_in": "hosts/desktop/host.toml",
+     "name": "look",
+     "via": [
+      "look"
+     ]
+    },
+    {
+     "attached_in": "hosts/desktop/host.toml",
+     "name": "net",
+     "via": [
+      "net"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/desktop/host.toml"
+   },
+   "take": {},
+   "tree": [
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "set",
+     "name": "look",
+     "on": false,
+     "via": [
+      "look"
+     ]
+    },
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "set",
+     "name": "net",
+     "on": false,
+     "via": [
+      "net"
+     ]
+    },
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "primitive",
+     "name": "palette",
+     "on": true,
+     "via": [
+      "look",
+      "palette"
+     ]
+    },
+    {
+     "file": "hosts/desktop/host.toml",
+     "kind": "primitive",
+     "name": "ports",
+     "on": true,
+     "via": [
+      "net",
+      "ports"
+     ]
+    }
+   ],
+   "use": [
+    "look",
+    "net"
+   ],
+   "user_values": {
+    "alice": {
+     "active": [
+      "palette",
+      "ports"
+     ],
+     "cuts": [],
+     "deviations": [
+      {
+       "file": "users/alice/on/desktop.toml",
+       "key": "terminal",
+       "ref": "palette.apps",
+       "set": "look",
+       "set_value": "warm",
+       "value": "night"
+      }
+     ],
+     "files": {
+      "user": "users/alice/user.toml",
+      "user@host": "users/alice/on/desktop.toml"
+     },
+     "off": [],
+     "off_by_file": {
+      "user": [],
+      "user@host": []
+     },
+     "own_sets": [],
+     "sets": [
+      {
+       "attached_in": "hosts/desktop/host.toml",
+       "name": "look",
+       "via": [
+        "look"
+       ]
+      },
+      {
+       "attached_in": "hosts/desktop/host.toml",
+       "name": "net",
+       "via": [
+        "net"
+       ]
+      }
+     ],
+     "spec_files": {
+      "user": {
+       "nix": "users.alice",
+       "toml": "users/alice/user.toml"
+      },
+      "user@host": {
+       "nix": null,
+       "toml": "users/alice/on/desktop.toml"
+      }
+     },
+     "tree": [
+      {
+       "file": "hosts/desktop/host.toml",
+       "kind": "set",
+       "name": "look",
+       "on": false,
+       "via": [
+        "look"
+       ]
+      },
+      {
+       "file": "hosts/desktop/host.toml",
+       "kind": "set",
+       "name": "net",
+       "on": false,
+       "via": [
+        "net"
+       ]
+      },
+      {
+       "file": "hosts/desktop/host.toml",
+       "kind": "primitive",
+       "name": "palette",
+       "on": true,
+       "via": [
+        "look",
+        "palette"
+       ]
+      },
+      {
+       "file": "hosts/desktop/host.toml",
+       "kind": "primitive",
+       "name": "ports",
+       "on": true,
+       "via": [
+        "net",
+        "ports"
+       ]
+      }
+     ],
+     "use": [],
+     "use_by_file": {
+      "user": [],
+      "user@host": []
+     },
+     "values": {
+      "palette": {
+       "apps": {
+        "defined": true,
+        "layers": [
+         {
+          "keys": [
+           "panel"
+          ],
+          "level": 0,
+          "source": {
+           "kind": "default"
+          },
+          "value": {
+           "panel": "plain"
+          },
+          "wins": true
+         },
+         {
+          "keys": [
+           "editor"
+          ],
+          "level": 1,
+          "source": {
+           "attached_in": "hosts/desktop/host.toml",
+           "kind": "set",
+           "path": "sets/look.toml",
+           "set": "look",
+           "via": [
+            "look"
+           ]
+          },
+          "value": {
+           "editor": "warm",
+           "terminal": "warm"
+          },
+          "wins": true
+         },
+         {
+          "keys": [
+           "viewer"
+          ],
+          "level": 2,
+          "source": {
+           "attr": "users.alice.palette.apps",
+           "kind": "nix",
+           "line": 3,
+           "path": "spec.nix"
+          },
+          "value": {
+           "viewer": "soft"
+          },
+          "wins": true
+         },
+         {
+          "keys": [],
+          "level": 2,
+          "source": {
+           "kind": "file",
+           "path": "users/alice/user.toml"
+          },
+          "value": {
+           "terminal": "dark"
+          },
+          "wins": false
+         },
+         {
+          "keys": [
+           "terminal"
+          ],
+          "level": 3,
+          "source": {
+           "kind": "file",
+           "path": "users/alice/on/desktop.toml"
+          },
+          "value": {
+           "terminal": "night"
+          },
+          "wins": true
+         }
+        ],
+        "value": {
+         "editor": "warm",
+         "panel": "plain",
+         "terminal": "night",
+         "viewer": "soft"
+        }
+       }
+      },
+      "ports": {}
+     }
+    }
+   },
+   "users": [
+    "alice"
+   ],
+   "values": {
+    "palette": {},
+    "ports": {
+     "open": {
+      "defined": true,
+      "layers": [
+       {
+        "keys": [
+         "web"
+        ],
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": {
+         "web": 80
+        },
+        "wins": true
+       },
+       {
+        "keys": [
+         "cache"
+        ],
+        "level": 1,
+        "source": {
+         "attached_in": "hosts/desktop/host.toml",
+         "kind": "set",
+         "path": "sets/net.toml",
+         "set": "net",
+         "via": [
+          "net"
+         ]
+        },
+        "value": {
+         "cache": 6379,
+         "db": 5432
+        },
+        "wins": true
+       },
+       {
+        "keys": [
+         "db"
+        ],
+        "level": 2,
+        "source": {
+         "kind": "file",
+         "path": "hosts/desktop/host.toml"
+        },
+        "value": {
+         "db": 6000
+        },
+        "wins": true
+       }
+      ],
+      "value": {
+       "cache": 6379,
+       "db": 6000,
+       "web": 80
+      }
+     }
+    }
+   },
+   "warnings": []
+  },
+  "laptop": {
+   "active": [
+    "palette"
+   ],
+   "cuts": [],
+   "deviations": [],
+   "errors": [],
+   "file": "hosts/laptop/host.toml",
+   "off": [],
+   "ok": true,
+   "roles": [],
+   "sets": [
+    {
+     "attached_in": "hosts/laptop/host.toml",
+     "name": "look",
+     "via": [
+      "look"
+     ]
+    }
+   ],
+   "spec_files": {
+    "nix": null,
+    "toml": "hosts/laptop/host.toml"
+   },
+   "take": {},
+   "tree": [
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "set",
+     "name": "look",
+     "on": false,
+     "via": [
+      "look"
+     ]
+    },
+    {
+     "file": "hosts/laptop/host.toml",
+     "kind": "primitive",
+     "name": "palette",
+     "on": true,
+     "via": [
+      "look",
+      "palette"
+     ]
+    }
+   ],
+   "use": [
+    "look"
+   ],
+   "user_values": {
+    "alice": {
+     "active": [
+      "palette"
+     ],
+     "cuts": [],
+     "deviations": [
+      {
+       "file": "users/alice/user.toml",
+       "key": "terminal",
+       "ref": "palette.apps",
+       "set": "look",
+       "set_value": "warm",
+       "value": "dark"
+      }
+     ],
+     "files": {
+      "user": "users/alice/user.toml",
+      "user@host": "users/alice/on/laptop.toml"
+     },
+     "off": [],
+     "off_by_file": {
+      "user": [],
+      "user@host": []
+     },
+     "own_sets": [],
+     "sets": [
+      {
+       "attached_in": "hosts/laptop/host.toml",
+       "name": "look",
+       "via": [
+        "look"
+       ]
+      }
+     ],
+     "spec_files": {
+      "user": {
+       "nix": "users.alice",
+       "toml": "users/alice/user.toml"
+      },
+      "user@host": {
+       "nix": null,
+       "toml": null
+      }
+     },
+     "tree": [
+      {
+       "file": "hosts/laptop/host.toml",
+       "kind": "set",
+       "name": "look",
+       "on": false,
+       "via": [
+        "look"
+       ]
+      },
+      {
+       "file": "hosts/laptop/host.toml",
+       "kind": "primitive",
+       "name": "palette",
+       "on": true,
+       "via": [
+        "look",
+        "palette"
+       ]
+      }
+     ],
+     "use": [],
+     "use_by_file": {
+      "user": [],
+      "user@host": []
+     },
+     "values": {
+      "palette": {
+       "apps": {
+        "defined": true,
+        "layers": [
+         {
+          "keys": [
+           "panel"
+          ],
+          "level": 0,
+          "source": {
+           "kind": "default"
+          },
+          "value": {
+           "panel": "plain"
+          },
+          "wins": true
+         },
+         {
+          "keys": [
+           "editor"
+          ],
+          "level": 1,
+          "source": {
+           "attached_in": "hosts/laptop/host.toml",
+           "kind": "set",
+           "path": "sets/look.toml",
+           "set": "look",
+           "via": [
+            "look"
+           ]
+          },
+          "value": {
+           "editor": "warm",
+           "terminal": "warm"
+          },
+          "wins": true
+         },
+         {
+          "keys": [
+           "viewer"
+          ],
+          "level": 2,
+          "source": {
+           "attr": "users.alice.palette.apps",
+           "kind": "nix",
+           "line": 3,
+           "path": "spec.nix"
+          },
+          "value": {
+           "viewer": "soft"
+          },
+          "wins": true
+         },
+         {
+          "keys": [
+           "terminal"
+          ],
+          "level": 2,
+          "source": {
+           "kind": "file",
+           "path": "users/alice/user.toml"
+          },
+          "value": {
+           "terminal": "dark"
+          },
+          "wins": true
+         }
+        ],
+        "value": {
+         "editor": "warm",
+         "panel": "plain",
+         "terminal": "dark",
+         "viewer": "soft"
+        }
+       }
+      },
+      "ports": {}
+     }
+    }
+   },
+   "users": [
+    "alice"
+   ],
+   "values": {
+    "palette": {},
+    "ports": {
+     "open": {
+      "defined": true,
+      "layers": [
+       {
+        "keys": [
+         "web"
+        ],
+        "level": 0,
+        "source": {
+         "kind": "default"
+        },
+        "value": {
+         "web": 80
+        },
+        "wins": true
+       }
+      ],
+      "value": {
+       "web": 80
+      }
+     }
+    }
+   },
+   "warnings": []
+  }
+ },
+ "namespace": "t",
+ "nix_spec": {
+  "users/alice/user.toml": {
+   "attr": "users.alice",
+   "line": 3,
+   "off": [],
+   "path": "spec.nix",
+   "use": [],
+   "values": {
+    "palette": {
+     "apps": {
+      "viewer": "soft"
+     }
+    }
+   }
+  }
+ },
+ "roles": {},
+ "schema": 2,
+ "sets": {
+  "look": {
+   "description": "A scheme for the desktop.",
+   "from": {},
+   "off": [],
+   "path": "sets/look.toml",
+   "roles": {},
+   "spec_files": {
+    "nix": null,
+    "toml": "sets/look.toml"
+   },
+   "use": [
+    "palette"
+   ],
+   "used_by": [
+    {
+     "cuts": [],
+     "host": "desktop",
+     "user": null
+    },
+    {
+     "cuts": [],
+     "host": "laptop",
+     "user": null
+    }
+   ],
+   "values": {
+    "palette": {
+     "apps": {
+      "editor": "warm",
+      "terminal": "warm"
+     }
+    }
+   }
+  },
+  "net": {
+   "description": "Database and cache.",
+   "from": {},
+   "off": [],
+   "path": "sets/net.toml",
+   "roles": {},
+   "spec_files": {
+    "nix": null,
+    "toml": "sets/net.toml"
+   },
+   "use": [
+    "ports"
+   ],
+   "used_by": [
+    {
+     "cuts": [],
+     "host": "desktop",
+     "user": null
+    }
+   ],
+   "values": {
+    "ports": {
+     "open": {
+      "cache": 6379,
+      "db": 5432
+     }
+    }
+   }
+  }
+ },
+ "sources": [
+  "toml",
+  "nix"
+ ],
+ "suggestions": []
+}

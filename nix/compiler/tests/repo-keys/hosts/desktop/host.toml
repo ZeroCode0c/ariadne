@@ -1,0 +1,6 @@
+users = ["alice"]
+use = ["look", "net"]
+
+# One key of the set's map: the others stay.
+[ports.open]
+db = 6000

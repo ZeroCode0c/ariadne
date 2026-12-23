@@ -69,11 +69,81 @@ def test_new_top_level_key_after_existing_ones():
     assert 'users = ["alice"]\nsets = ["studio"]\n' in out
 
 
-def test_multi_line_value_is_replaced_whole():
+# --- a list written one item per line keeps that layout ------------------------------
+
+LIST = 'users = ["alice"]\nuse = [\n  "studio",  # the studio\n  # tools\n  "base",\n  "net",\n]\noff = ["x"]\n'
+
+
+@pytest.mark.parametrize("value, want", [
+    (["studio", "base", "net", "games"], LIST.replace('  "net",\n', '  "net",\n  "games",\n')),  # attach: a line at the end
+    (["studio", "net"], LIST.replace('  "base",\n', "")),  # detach: its line goes, comments stay
+    (["base", "net"], LIST.replace('  "studio",  # the studio\n', "")),
+    (["studio", "base", "net"], LIST),
+    (["net", "base"], LIST.replace('  "studio",  # the studio\n', "").replace('  "base",\n  "net",\n', '  "net",\n  "base",\n')),
+])
+def test_a_multi_line_list_keeps_its_layout(value, want):
+    out = edit(LIST, None, "use", value)
+    assert out == want and tomllib.loads(out)["use"] == value
+
+
+def test_the_trailing_comma_style_is_kept():
+    text = 'use = [\n    "a",\n    "b"\n]\n'
+    assert edit(text, None, "use", ["a", "b", "c"]) == 'use = [\n    "a",\n    "b",\n    "c"\n]\n'
+    assert edit(text, None, "use", ["a"]) == 'use = [\n    "a"\n]\n'
+    assert edit('use = [ # mine\n]\n', None, "use", ["x"]) == 'use = [ # mine\n    "x",\n]\n'
+
+
+def test_the_kept_item_of_a_multi_line_list_keeps_its_comment():
     out = edit(BASE, "packages", "user", ["git"])
-    assert 'user = ["git"]\n' in out
-    assert "gimp" not in out and "inside the list" not in out
-    assert tomllib.loads(out)["packages"]["user"] == ["git"]
+    assert '[packages]\nuser = [\n  "git",  # a comment inside the list\n]\n' in out and "gimp" not in out
+
+
+@pytest.mark.parametrize("text, key, value, want", [
+    (LIST, "use", [], 'use = []\n'),  # emptied
+    (LIST, "use", ["other"], 'use = ["other"]\n'),  # nothing of it stays: a new value
+    ('use = ["a",\n  "b"]\n', "use", ["a", "b", "c"], 'use = ["a", "b", "c"]\n'),  # an item on the opening line
+    ('use = [\n  "a", "b",\n]\n', "use", ["a", "b", "c"], 'use = ["a", "b", "c"]\n'),  # two items on a line
+    ('v = [\n  [1, 2],\n]\n', "v", [[1, 2], [3]], 'v = [[1, 2], [3]]\n'),  # lists in a list
+])
+def test_other_shapes_are_written_on_one_line(text, key, value, want):
+    out = edit(text, None, key, value)
+    assert want in out and tomllib.loads(out)[key] == value
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_random_item_edits_keep_a_multi_line_list(seed):
+    """Appending and removing items (what attach/detach and add/remove do): the data is
+    the model's, the list stays one item per line, and an item that stays keeps its line
+    (comment included) but for its comma."""
+    rnd = random.Random(seed)
+    start = ["a", "b", "c", 1, True]
+    text = 'x = 1\nl = [\n  # first\n' + "".join(f'  {tomledit.format_value(v)},  # c{i}\n' for i, v in enumerate(start)) + ']\n'
+    model, comment = list(start), {repr(v): f"# c{i}" for i, v in enumerate(start)}
+    pool = ["d", "e", "f # g", 'q"uote', 7, False, "a"]
+    for _ in range(12):
+        if model and rnd.random() < 0.5:
+            gone = model.pop(rnd.randrange(len(model)))  # by place: 1 == True in Python
+            comment.pop(repr(gone), None)  # back later, it is a new line
+        else:
+            v = rnd.choice(pool)
+            if any(type(v) is type(m) and v == m for m in model):
+                continue
+            model.append(v)
+        text = edit(text, None, "l", list(model))
+        assert tomllib.loads(text)["l"] == model, (seed, text)
+        lines = text.splitlines()
+        if model:
+            assert "l = [" in lines and "]" in lines and "  # first" in lines, text
+            body = lines[lines.index("l = [") + 1:lines.index("]")]
+            items = [line for line in body if not line.lstrip().startswith("#")]
+            assert len(items) == len(model), text
+            for line, v in zip(items, model):
+                assert line.startswith("  " + tomledit.format_value(v)), (line, v)
+                if repr(v) in comment:
+                    assert line.endswith(comment[repr(v)]), (line, v)
+        else:
+            assert "l = []" in lines
+            break
 
 
 def test_removing_the_last_key_drops_an_empty_table():

@@ -49,7 +49,8 @@ the modules into data that the compiler checks and can explain.
   changes.
 - **The nearest decides, and `explain` shows it.** Default < set < the machine's or
   user's own file < the user's file for one machine. Two sets that disagree are an
-  error, not an accident of list order. `union` lists add up across layers.
+  error, not an accident of list order. `union` lists add up across layers, and `keys`
+  maps key by key: a file that gives one key adds it to the rest.
 - **The uniform is invisible.** The graph records only differences: which machine cuts
   a node or overrides a set's value (a *deviation*), and it suggests tidying up (a node
   every user of a set cuts, a set nobody uses).

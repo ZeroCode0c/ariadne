@@ -7,14 +7,15 @@
 #
 # The Nix side of each file is checked on its own (its errors name the attribute), and
 # only what passes joins the TOML side, so the checks of the merged data never report
-# a Nix mistake as a TOML one. Lists of names and `union` slots join; a `single` slot
-# both sides give with different values is `source_conflict` (the TOML value stays,
-# so the rest still resolves). Layers keep where each value came from.
+# a Nix mistake as a TOML one. Lists of names and `union` slots join, `keys` maps key
+# by key; a `single` slot (or a map key) both sides give with different values is
+# `source_conflict` (the TOML value stays, so the rest still resolves). Layers keep
+# where each value came from.
 # A part of the compiler: see default.nix (how parts are joined) and docs/CONTRACT.md.
 { lib, self, root, spec, ... }:
 let
   inherit (builtins) attrNames concatMap elem filter isAttrs isFunction isList isPath isString toJSON;
-  inherit (self) M err fileOf setFile fileKinds nameList isNameList isUnion relative catalog nodesOf checkFile
+  inherit (self) M err fileOf setFile fileKinds nameList isNameList isUnion isKeys relative catalog nodesOf checkFile
     nixSpec nixPath specTree posIn nixLabel checkNix mergeFile mergeSets mergeSources sourceNix
     nixLayers tomlExists specFilesOf nixDoc setData specSets roleTakes;
   sections = [ "hosts" "users" "sets" ];
@@ -150,14 +151,22 @@ in
         ownT = removeAttrs toml frame;
         ownN = removeAttrs nix frame;
         slotOf = np: h:
-          let t = ownT.${np}.${h}; n = ownN.${np}.${h}; s = byName.${np}.slots.${h}; in
+          let
+            t = ownT.${np}.${h}; n = ownN.${np}.${h}; s = byName.${np}.slots.${h};
+            # A `keys` map joins key by key; a key both give differently is the conflict.
+            clash = filter (k: n ? ${k} && n.${k} != t.${k}) (attrNames t);
+          in
           if isUnion s && isList t && isList n then { value = lib.unique (t ++ n); }
+          else if isKeys s && isAttrs t && isAttrs n then {
+            value = n // t;
+            conflicts = map (k: keyConflict "${np}.${h}.${k}" t.${k} n.${k}) clash;
+          }
           else if t == n then { value = t; }
           else {
             value = t;
-            conflict = err "source_conflict" file (M "compiler.nix.conflict" {
+            conflicts = [ (err "source_conflict" file (M "compiler.nix.conflict" {
               ref = "${prefix}${np}.${h}"; inherit file; toml = toJSON t; where = label; nix = toJSON n;
-            });
+            })) ];
           };
         tableOf = np:
           if !(ownN ? ${np}) then { value = ownT.${np}; }
@@ -169,14 +178,14 @@ in
               joined = lib.genAttrs both (slotOf np);
             in {
               value = ownN.${np} // ownT.${np} // lib.mapAttrs (_: x: x.value) joined;
-              conflicts = concatMap (h: lib.optional (joined.${h} ? conflict) { ref = "${np}.${h}"; error = joined.${h}.conflict; }) both;
+              conflicts = concatMap (h: map (error: { ref = "${np}.${h}"; inherit error; }) (joined.${h}.conflicts or [ ])) both;
             };
         tables = lib.genAttrs (lib.unique (attrNames ownT ++ attrNames ownN)) tableOf;
         conflicts = concatMap (np: tables.${np}.conflicts or [ ]) (attrNames tables);
       in {
         data = lib.mapAttrs (_: x: x.value) tables // framePart // lib.mapAttrs (_: x: x.value) others;
         errors = map (c: c.error) conflicts ++ concatMap (k: others.${k}.errors) (attrNames others);
-        conflicts = map (c: c.ref) conflicts;
+        conflicts = lib.unique (map (c: c.ref) conflicts);
       };
 
   # The sets of both sides, merged. `origins.<s>` says where each part came from.

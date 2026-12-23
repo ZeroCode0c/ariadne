@@ -55,7 +55,16 @@ let
     name = "w"; kind = "package"; nixos = dummy; home = dummy;
     slots.mine = { scope = "user"; type = types.listOf types.str; default = [ ]; merge = "union"; };
   };
-  fx = [ a b c t n w ];
+  # Maps merged key by key (`merge = "keys"`, DESIGN §5): every layer adds its keys.
+  m = {
+    name = "m"; kind = "setting"; nixos = dummy; home = dummy;
+    slots = {
+      apps = { scope = "user"; type = types.attrsOf types.str; default = { base = "d"; }; merge = "keys"; };
+      ports = { scope = "host"; type = types.attrsOf types.int; default = { web = 80; }; merge = "keys"; };
+      here = { scope = "user@host"; type = types.attrsOf types.int; default = { }; merge = "keys"; };
+    };
+  };
+  fx = [ a b c t n w m ];
   # A legacy node (DESIGN §12): an existing module, per machine (`legacyOf`).
   l = { name = "l"; kind = "legacy"; nixos = dummy; legacyOf = [ "H" ]; };
   lh = { name = "lh"; kind = "legacy"; home = dummy; legacyOf = [ "H" ]; };
@@ -412,6 +421,83 @@ let
         { name = "catalog: union on a type that is not a list"; ok = lib.length (validate [ (a // { slots = a.slots // { e = a.slots.e // { merge = "union"; }; }; }) ]) == 1; }
         { name = "catalog: unknown merge"; ok = lib.length (validate [ (c // { slots = c.slots // { list = c.slots.list // { merge = "sum"; }; }; }) ]) == 1; }
 
+        # --- keys: maps merged key by key (DESIGN §5). Every layer adds its keys; for each
+        # key the nearest layer that gives it decides; nothing nearer removes a key.
+        { name = "keys: a user file adds a key, the default's key stays";
+          ok = let d = diag { host.use = [ "m" ]; user.m.apps.kitty = "e"; }; in clean d && d.users.u.m.apps == { base = "d"; kitty = "e"; }; }
+        { name = "keys: user@host overrides one key, the user file's other keys stay";
+          ok = let d = diag { host.use = [ "m" ]; user.m.apps = { kitty = "e"; foot = "f"; }; onHost.m.apps.kitty = "h"; }; in
+            clean d && d.users.u.m.apps == { base = "d"; foot = "f"; kitty = "h"; }; }
+        { name = "keys: a nearer layer overrides a default key, and only that key";
+          ok = (diag { host.use = [ "m" ]; user.m.apps.base = "mine"; }).users.u.m.apps == { base = "mine"; }; }
+        { name = "keys: an empty map adds nothing and removes nothing";
+          ok = let d = diag { host.use = [ "m" ]; user.m.apps = { }; }; ls = d.detail.users.u.detail.m.apps.layers; in
+            clean d && d.users.u.m.apps == { base = "d"; }
+            && map (l: { inherit (l) level wins keys; }) ls == [ { level = 0; wins = true; keys = [ "base" ]; } { level = 2; wins = false; keys = [ ]; } ]; }
+        { name = "keys: a default with no keys and no layer gives an empty map";
+          ok = let d = diag { host.use = [ "m" ]; }; in clean d && d.users.u.m.here == { } && d.detail.users.u.detail.m.here.defined; }
+        { name = "keys: each layer lists the keys it decides; it wins when it decides one";
+          ok = let
+            d = diag { host = { use = [ "s" ]; m.ports.db = 6000; }; sets.s = { use = [ "m" ]; m.ports = { db = 5432; cache = 6379; }; }; };
+            ls = d.detail.host.m.ports.layers;
+          in clean d && d.host.m.ports == { web = 80; db = 6000; cache = 6379; }
+            && map (l: { inherit (l) level wins keys; k = l.source.kind; }) ls == [
+              { level = 0; wins = true; keys = [ "web" ]; k = "default"; }
+              { level = 1; wins = true; keys = [ "cache" ]; k = "set"; }
+              { level = 2; wins = true; keys = [ "db" ]; k = "file"; } ]; }
+        { name = "keys: a file overriding a set's key is a deviation of that key, not a warning";
+          ok = let d = diag { host = { use = [ "s" ]; m.ports = { db = 6000; extra = 1; }; }; sets.s = { use = [ "m" ]; m.ports = { db = 5432; cache = 6379; }; }; }; in
+            clean d && warnings d == 0
+            && d.detail.deviations == [ { ref = "m.ports"; key = "db"; value = 6000; set_value = 5432; set = "s"; file = "hosts/H/host.toml"; } ]; }
+        { name = "keys: a file giving a set's key the same value, or a key no set gives: no deviation";
+          ok = (diag { host = { use = [ "s" ]; m.ports = { db = 5432; extra = 1; }; }; sets.s = { use = [ "m" ]; m.ports.db = 5432; }; }).detail.deviations == [ ]; }
+        { name = "keys: user deviations per key, from user@host and from the user file";
+          ok = let d = diag { host.use = [ "s" ]; sets.s = { use = [ "m" ]; m.apps = { kitty = "a"; foot = "b"; }; }; user.m.apps.kitty = "e"; onHost.m.apps.foot = "x"; }; in
+            clean d && map (x: { inherit (x) key value set_value file; }) d.detail.users.u.deviations == [
+              { key = "foot"; value = "x"; set_value = "b"; file = "users/u/on/H.toml"; }
+              { key = "kitty"; value = "e"; set_value = "a"; file = "users/u/user.toml"; } ]; }
+        { name = "keys: two sets giving different keys add up, no conflict";
+          ok = let d = diag { host.use = [ "s1" "s2" "m" ]; sets = { s1.m.ports.a = 1; s2.m.ports.b = 2; }; }; in clean d && d.host.m.ports == { web = 80; a = 1; b = 2; }; }
+        { name = "keys: two sets that do not contain each other and disagree on one key: a conflict on that key only";
+          ok = let d = diag { host.use = [ "s1" "s2" "m" ]; sets = { s1.m.ports = { a = 1; same = 3; own = 4; }; s2.m.ports = { a = 2; same = 3; }; }; }; in
+            only "conflict" d && lib.hasInfix "`m.ports.a`" (firstMessage d) && lib.hasInfix "hosts/H/host.toml" (firstMessage d)
+            && d.host.m.ports ? same && d.host.m.ports ? own && d.host.m.ports ? web && d.host.m.ports.same == 3 && d.host.m.ports.own == 4; }
+        { name = "keys: each conflicting key is its own error";
+          ok = codes (diag { host.use = [ "s1" "s2" "m" ]; sets = { s1.m.ports = { a = 1; b = 1; }; s2.m.ports = { a = 2; b = 2; }; }; }) == [ "conflict" "conflict" ]; }
+        { name = "keys: a set containing both decides the conflicting key";
+          ok = let d = diag { host.use = [ "p" ]; sets = { p = { use = [ "s1" "s2" "m" ]; m.ports.a = 9; }; s1.m.ports = { a = 1; b = 5; }; s2.m.ports.a = 2; }; }; in
+            clean d && d.host.m.ports == { web = 80; a = 9; b = 5; }; }
+        { name = "keys: the own file decides the conflicting key, as a deviation";
+          ok = let d = diag { host = { use = [ "s1" "s2" "m" ]; m.ports.a = 9; }; sets = { s1.m.ports.a = 1; s2.m.ports.a = 2; }; }; in
+            clean d && d.host.m.ports.a == 9 && map (x: x.key) d.detail.deviations == [ "a" ]; }
+        { name = "keys: a set beats the sets it contains key by key, and their other keys stay";
+          ok = let d = diag { host.use = [ "s1" ]; sets = { s1 = { use = [ "s2" ]; m.ports.a = 1; }; s2 = { use = [ "m" ]; m.ports = { a = 2; b = 3; }; }; }; }; in
+            clean d && d.host.m.ports == { web = 80; a = 1; b = 3; }; }
+        { name = "keys: the user's file overrides the conflicting key of the user's sets";
+          ok = let d = diag { host.use = [ "m" ]; user = { use = [ "s1" "s2" ]; m.apps.k = "mine"; }; sets = { s1.m.apps.k = "x"; s2.m.apps.k = "y"; }; }; in
+            clean d && d.users.u.m.apps == { base = "d"; k = "mine"; }; }
+        { name = "keys: a user's set asks host map keys: met when each key has that value";
+          ok = clean (diag { host = { use = [ "m" ]; m.ports.db = 1; }; user.use = [ "s" ]; sets.s.m.ports.db = 1; })
+            && clean (diag { host.use = [ "m" ]; user.use = [ "s" ]; sets.s.m.ports.web = 80; })
+            && only "requirement" (diag { host = { use = [ "m" ]; m.ports.db = 1; }; user.use = [ "s" ]; sets.s.m.ports.db = 2; })
+            && only "requirement" (diag { host.use = [ "m" ]; user.use = [ "s" ]; sets.s.m.ports.db = 1; }); }
+        { name = "keys: one user's keys do not reach another";
+          ok = let d = diag { host = { use = [ "m" ]; users = [ "u" "v" ]; }; users = { u.data.m.apps.k = "x"; v.data = { }; }; }; in
+            d.users.u.m.apps == { base = "d"; k = "x"; } && d.users.v.m.apps == { base = "d"; }; }
+        { name = "keys: a value that is not a map is a type error, as for any slot";
+          ok = only "type" (diag { host.use = [ "m" ]; user.m.apps = "x"; }); }
+        { name = "catalog: keys on a type that is not a map";
+          ok = let bad = validate [ (a // { slots = a.slots // { e = a.slots.e // { merge = "keys"; }; }; }) ]; in
+            lib.length bad == 1 && (lib.head bad).code == "catalog" && lib.hasInfix "`e`" (lib.head bad).message; }
+        { name = "catalog: keys on a list is not a map either";
+          ok = lib.length (validate [ (c // { slots = c.slots // { list = c.slots.list // { merge = "keys"; }; }; }) ]) == 1; }
+        { name = "catalog: keys on attrsOf, lazyAttrsOf and attrs";
+          ok = lib.all (ty: validate [ (m // { slots.x = { scope = "host"; type = ty; default = { }; merge = "keys"; }; }) ] == [ ])
+            [ (types.attrsOf types.int) (types.lazyAttrsOf types.str) types.attrs ]; }
+        { name = "catalog: a broken keys default does not make diagnose throw";
+          ok = let d = diag { catalog = [ (m // { slots.apps = m.slots.apps // { default = "x"; }; }) ]; host.use = [ "m" ]; user.m.apps.k = "v"; }; in
+            !(fails d.users) && d.users.u.m.apps == { k = "v"; }; }
+
         # --- spec errors
         { name = "unknown primitive table"; ok = only "unknown" (diag { host.zzz.x = true; }); }
         { name = "unknown slot"; ok = only "unknown" (diag { user.a.zzz = 1; }); }
@@ -542,6 +628,26 @@ let
           ok = clean d && d.users.u.a.u == want;
         }) (subsets order);
 
+      # Exhaustive precedence per key, for a `keys` map (m.apps): every combination of
+      # layers giving the shared key `k`, each also giving a key of its own. The nearest
+      # present decides `k`, every layer's own key is there, and so is the default's.
+      keysPrecedence = map (present:
+        let
+          has = x: lib.elem x present;
+          give = x: lib.optionalAttrs (has x) { m.apps = { k = "from-${x}"; "own-${x}" = x; }; };
+          d = diag {
+            host.use = [ "m" ];
+            user = lib.optionalAttrs (has "set") { use = [ "s" ]; } // give "user";
+            onHost = give "onHost";
+            sets.s = give "set";
+          };
+          want = { base = "d"; } // lib.optionalAttrs (present != [ ]) { k = "from-${lib.last (lib.filter has order)}"; }
+            // lib.listToAttrs (map (x: lib.nameValuePair "own-${x}" x) present);
+        in {
+          name = "keys precedence with [${lib.concatStringsSep " " present}] -> k = ${want.k or "-"}";
+          ok = clean d && d.users.u.m.apps == want;
+        }) (subsets order);
+
       # --- Nix as a spec source (SPEC §2.6). A spec is written as files (TOML-shaped
       # data); `splitWith pick` sends each piece of it (a frame key, a slot, a list
       # item) to TOML or to Nix, and `diagSplit` compiles the result.
@@ -605,12 +711,12 @@ let
         defined = lib.mapAttrs (_: lib.mapAttrs (_: r: r.defined)) d.detail.host;
       };
       fullSpec = {
-        host = { users = [ "u" ]; use = [ "s1" "c" "t" ]; off = [ "t/al" ]; a.e = 5; c.list = [ "x" "w" ]; };
-        user = { use = [ "w" ]; a.u = 20; c.mine = [ "m" "k" ]; t.x = 3; w.mine = [ "p" ]; };
-        onHost = { a.ue = 200; c.mine = [ "n" ]; };
+        host = { users = [ "u" ]; use = [ "s1" "c" "t" "m" ]; off = [ "t/al" ]; a.e = 5; c.list = [ "x" "w" ]; m.ports = { db = 6; q = 1; }; };
+        user = { use = [ "w" ]; a.u = 20; c.mine = [ "m" "k" ]; t.x = 3; w.mine = [ "p" ]; m.apps = { kitty = "k"; foot = "f"; }; };
+        onHost = { a.ue = 200; c.mine = [ "n" ]; m.apps.kitty = "h"; m.here = { x = 1; y = 2; }; };
         sets = {
-          s1 = { description = "one"; use = [ "a" "s2" ]; c.list = [ "y" ]; a.u = 21; };
-          s2 = { use = [ "n" ]; a.e = 7; c.list = [ "z" "y" ]; off = [ "zz" ]; };
+          s1 = { description = "one"; use = [ "a" "s2" ]; c.list = [ "y" ]; a.u = 21; m.ports = { db = 5; cache = 7; }; m.apps = { kitty = "s"; zsh = "z"; }; };
+          s2 = { use = [ "n" ]; a.e = 7; c.list = [ "z" "y" ]; off = [ "zz" ]; m.ports.cache = 8; };
           zz.use = [ "b" ];
         };
       };
@@ -664,6 +770,16 @@ let
           ok = let d = diag { host = { use = [ "c" ]; c.list = [ "x" ]; }; spec.hosts.H.c.list = [ "y" "x" ]; }; in
             clean d && sorted d.host.c.list == [ "x" "y" ]
             && map (l: l.source.kind) d.detail.host.c.list.layers == [ "default" "nix" "file" ]; }
+        { name = "nix: keys maps join key by key, each side its own layer";
+          ok = let d = diag { host = { use = [ "m" ]; m.ports.a = 1; }; spec.hosts.H.m.ports = { b = 2; a = 1; }; }; ls = d.detail.host.m.ports.layers; in
+            clean d && d.host.m.ports == { web = 80; a = 1; b = 2; }
+            && map (l: { k = l.source.kind; inherit (l) keys; }) ls == [ { k = "default"; keys = [ "web" ]; } { k = "nix"; keys = [ "b" ]; } { k = "file"; keys = [ "a" ]; } ]; }
+        { name = "nix: a key both sides give differently is source_conflict on that key; the TOML value stays";
+          ok = let d = diag { host = { use = [ "m" ]; m.ports = { a = 1; c = 3; }; }; spec.hosts.H.m.ports = { a = 2; b = 2; }; }; in
+            only "source_conflict" d && lib.hasInfix "`m.ports.a`" (firstMessage d) && d.host.m.ports == { web = 80; a = 1; b = 2; c = 3; }; }
+        { name = "nix: keys of a set's map join across sides, and still conflict with another set per key";
+          ok = let d = diag { host.use = [ "s1" "s2" "m" ]; sets.s1.m.ports.a = 1; spec.sets.s1.m.ports.b = 2; spec.sets.s2.m.ports.b = 3; }; in
+            only "conflict" d && lib.hasInfix "`m.ports.b`" (firstMessage d) && d.host.m.ports ? a; }
         { name = "nix: the same single value on both sides is no conflict; both layers, the TOML one wins";
           ok = let d = diag { host = { use = [ "a" ]; a.e = 4; }; spec.hosts.H.a.e = 4; }; ls = d.detail.host.a.e.layers; in
             clean d && d.host.a.e == 4 && map (l: { k = l.source.kind; inherit (l) wins; }) ls
@@ -700,7 +816,7 @@ let
             fingerprint x == fingerprint y && x.detail.host == y.detail.host && x.detail.users.u.detail == y.detail.users.u.detail; }
       ];
     in
-    tests ++ precedence ++ nixTests;
+    tests ++ precedence ++ keysPrecedence ++ nixTests;
 
   # The fixture repo, end to end: files on disk → graph and modules.
   graph = C.graph [ "desktop" "laptop" ];
@@ -835,6 +951,37 @@ let
           on = (c.diagnose (c.load "laptop")).on;
         in codesOf c "laptop" == [ ] && lib.elem "beacon" on && !(lib.elem "desktop-local" on) && codesOf moved "desktop" == [ ] && lib.elem "desktop-local" (moved.diagnose (moved.load "desktop")).on; }
   ];
+  # repo-keys: maps merged key by key (merge = "keys"). desktop overrides one port of set
+  # net; alice's palette gets keys from the default, set look, her user.toml, the Nix
+  # spec (repo-keys/spec.nix) and, on desktop, her on/desktop.toml.
+  K = mkWith { root = ./repo-keys; primitives = [ ./repo-keys/modules/palette ./repo-keys/modules/ports ]; spec = ./repo-keys/spec.nix; } "en";
+  keysGraph = K.graph [ "desktop" "laptop" ];
+  keysOpts = {
+    nixos = [ { options.ports = lib.mkOption { type = types.attrsOf types.port; default = { }; }; } { options.warnings = lib.mkOption { type = types.listOf types.str; default = [ ]; }; } ];
+    home = [ { options.palette = lib.mkOption { type = types.attrsOf types.str; default = { }; }; } ];
+  };
+  keysTests = [
+    { name = "keys repo: every host compiles"; ok = lib.all (h: h.ok) (builtins.attrValues keysGraph.hosts); }
+    { name = "keys repo: the host's own key over the set's, the set's other keys and the default's kept";
+      ok = keysGraph.hosts.desktop.values.ports.open.value == { web = 80; db = 6000; cache = 6379; }; }
+    { name = "keys repo: a user's map from every layer, user@host deciding its key on that machine only";
+      ok = keysGraph.hosts.desktop.user_values.alice.values.palette.apps.value == { panel = "plain"; editor = "warm"; terminal = "night"; viewer = "soft"; }
+        && keysGraph.hosts.laptop.user_values.alice.values.palette.apps.value == { panel = "plain"; editor = "warm"; terminal = "dark"; viewer = "soft"; }; }
+    { name = "keys repo: the layers say which keys each decides, TOML and Nix of one file apart";
+      ok = map (l: { k = l.source.kind; inherit (l) level keys wins; }) keysGraph.hosts.desktop.user_values.alice.values.palette.apps.layers == [
+        { k = "default"; level = 0; keys = [ "panel" ]; wins = true; }
+        { k = "set"; level = 1; keys = [ "editor" ]; wins = true; }
+        { k = "nix"; level = 2; keys = [ "viewer" ]; wins = true; }
+        { k = "file"; level = 2; keys = [ ]; wins = false; }
+        { k = "file"; level = 3; keys = [ "terminal" ]; wins = true; } ]; }
+    { name = "keys repo: deviations per key, on the host and the user";
+      ok = keysGraph.hosts.desktop.deviations == [ { ref = "ports.open"; key = "db"; value = 6000; set = "net"; set_value = 5432; file = "hosts/desktop/host.toml"; } ]
+        && keysGraph.hosts.desktop.user_values.alice.deviations == [ { ref = "palette.apps"; key = "terminal"; value = "night"; set = "look"; set_value = "warm"; file = "users/alice/on/desktop.toml"; } ]; }
+    { name = "keys repo: the catalog says merge keys"; ok = lib.all (p: lib.all (s: s.merge == "keys") (builtins.attrValues p.slots)) keysGraph.catalog; }
+    { name = "keys repo: the modules get the merged maps";
+      ok = (lib.evalModules { modules = [ (K.nixos "desktop") ] ++ keysOpts.nixos; }).config.ports == { web = 80; db = 6000; cache = 6379; }
+        && (lib.evalModules { modules = [ (K.home "laptop" "alice") ] ++ keysOpts.home; }).config.palette == { panel = "plain"; editor = "warm"; terminal = "dark"; viewer = "soft"; }; }
+  ];
   # The graphs written to tests/fixtures (graphs.nix): stale fixtures fail here, so the
   # CLI tests and the JSON Schema check (tests/test_graph_schema.py) see real output.
   fixtureGraphs = (import ./graphs.nix { inherit lib; }).fixtures;
@@ -844,7 +991,7 @@ let
     ok = builtins.pathExists (fixtureFile n)
       && builtins.fromJSON (builtins.readFile (fixtureFile n)) == builtins.fromJSON (builtins.toJSON fixtureGraphs.${n});
   }) (builtins.attrNames fixtureGraphs);
-  repoTests = nixRepoTests ++ wave1Tests ++ fixtureTests ++ [
+  repoTests = nixRepoTests ++ wave1Tests ++ keysTests ++ fixtureTests ++ [
     { name = "graph is JSON"; ok = (builtins.tryEval (builtins.toJSON graph)).success; }
     { name = "graph: schema, catalog, files"; ok = graph.schema == 2 && map (p: p.name) graph.catalog == [ "engine" "tui" ] && graph.files.host == "hosts/{host}/host.toml"; }
     { name = "graph: desktop compiles, with its sets"; ok = graph.hosts.desktop.ok && lib.sort (x: y: x < y) (map (s: s.name) graph.hosts.desktop.sets) == [ "base" "studio" ]; }

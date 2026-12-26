@@ -511,10 +511,11 @@ def _uses_cmd(args) -> int:
         print(t("graph.uses_none", name=args.name))
         return 0
     print(t("graph.uses_title", name=args.name, n=len(rows)))
+    fw = max(len(r["file"]) for r in rows)
     pw = max(len(r["primitive"]) for r in rows)
     kw = max(len(r["kind"]) for r in rows)
     for r in rows:
-        print(f"  {r['file']}  ({r['primitive']:<{pw}} {r['kind']:<{kw}})")
+        print(f"  {r['file']:<{fw}}  ({r['primitive']:<{pw}} {r['kind']:<{kw}})")
     print(t("graph.uses_textual"))
     return 0
 

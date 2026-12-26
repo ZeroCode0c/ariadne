@@ -729,7 +729,9 @@ a propósito el mes pasado o algo que se quedó colgando hace un año, y no hab�
 preguntarlo.
 
 Por eso la desconexión se **declara**, en `[disconnected]` del mismo archivo donde viven
-`[pending]` y `[legacy]`:
+`[pending]` y `[legacy]`. `since` es la fecha en que se anotó la decisión: algo que nunca
+llegó a usarse no tiene «fecha en que dejó de usarse», y lo que el reloj necesita es una
+fecha comprobable.
 
 ```toml
 [disconnected]

@@ -241,7 +241,7 @@ user brings through their own `use`, even when the host brings them too.
 | `diff --graphs A B [--host H]` | what changes from A to B, summary first (§1.7) | the diff document (§1.7) |
 | `diff REV1 [REV2] [--host H]` | the same between two revisions of the flake, or a revision and the working tree (§1.7) | the diff document with `revs` |
 | `uses NAME` | which primitives' halves name NAME: the reverse of `explain`, which says who *gives* a value. Textual on purpose — whole-word matches in code, comments dropped, no indirection followed — and the output says so | `{"schema":2,"name","textual","uses":[{"primitive","kind","file"}]}` |
-| `disconnected` | what is in the catalog and in use on no machine of the graph, declared or not, with the date it stopped, why, and its age (DESIGN §18) | `{"schema":2,"disconnected":[{"name","kind","declared","since","why"}]}` |
+| `disconnected` | what is in the catalog and in use on no machine of the graph, declared or not, with the date the decision was recorded, why, and its age (DESIGN §18) | `{"schema":2,"disconnected":[{"name","kind","declared","since","why"}]}` |
 | `commands` | the subcommands, one per line (§1.8) | `{"schema":2,"version","commands","cache"}` |
 
 A user-scope slot needs `--user` unless the machine hosts exactly one user.
@@ -1268,7 +1268,9 @@ Every other key is a `[primitive]` table of slot values.
   of the graph and by no user of theirs. Disconnecting is not deleting: `use` drops it and
   its code and catalog entry stay, so it returns in one line. The decision is recorded
   under `[disconnected]` in the same file as `[pending]`, as
-  `<node> = { since = "YYYY-MM-DD", why = "…" }`; `ariadne disconnected` lists them all,
+  `<node> = { since = "YYYY-MM-DD", why = "…" }`, `since` being the date the decision was
+  recorded (a node that was never in use has no date it stopped, and what the clock needs is
+  a date that can be checked); `ariadne disconnected` lists them all,
   declared or not, and `check` suggests `unused_node` only for the undeclared — a decision
   and an oversight look identical otherwise. A note naming a node that is in use is
   `stale_disconnected`; one naming a node the catalog does not have is

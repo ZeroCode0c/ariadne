@@ -708,7 +708,8 @@ switched off on purpose last month or something left dangling a year ago, and th
 way to ask.
 
 So a disconnection is **declared**, under `[disconnected]` in the same file as `[pending]`
-and `[legacy]`:
+and `[legacy]`. `since` is the date the decision was recorded: something never in use has no
+date it stopped, and what the clock needs is a date that can be checked.
 
 ```toml
 [disconnected]

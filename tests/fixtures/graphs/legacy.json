@@ -115,8 +115,29 @@
   "in_primitives": 5,
   "legacy": 1,
   "legacy_debt": 4,
-  "pending": 2
+  "pending": 2,
+  "pending_files": [
+   {
+    "file": "legacy/glue.nix",
+    "kind": "glue",
+    "since": "2026-07-22"
+   },
+   {
+    "file": "legacy/shell.nix",
+    "kind": "program",
+    "since": "2026-07-22"
+   }
+  ]
  },
+ "disconnected": [
+  {
+   "declared": false,
+   "kind": "legacy",
+   "name": "desktop-local",
+   "since": null,
+   "why": null
+  }
+ ],
  "files": {
   "host": "hosts/{host}/host.toml",
   "set": "sets/{set}.toml",
@@ -754,6 +775,11 @@
    "code": "unused_set",
    "message": "nobody uses set `old` (sets/old.toml)",
    "set": "old"
+  },
+  {
+   "code": "unused_node",
+   "message": "`desktop-local` is in the catalog but in use on no host: if that is deliberate, record it under [disconnected] in pending-legacy.toml (`desktop-local = {{ since = \"YYYY-MM-DD\", why = \"…\" }}`), so a decision stops looking like an oversight",
+   "node": "desktop-local"
   }
  ]
 }

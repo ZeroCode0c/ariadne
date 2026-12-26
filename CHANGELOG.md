@@ -7,6 +7,36 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `[disconnected]` and `ariadne disconnected` (DESIGN §18, SPEC §2.2): a node that is in the
+  catalog and in use on no machine is recorded with the date it stopped and why
+  (`name = { since = "YYYY-MM-DD", why = "…" }`, in the conformance file beside `[pending]`
+  and `[legacy]`), and the verb lists every disconnected node — declared or not — with its
+  age. Disconnecting is not deleting, so this is expected; what was missing is that a
+  decision and an oversight looked identical from outside, and that what is kept to be reused
+  has to be findable. `check` suggests `unused_node` only for the undeclared ones, so the
+  warning does not fight the principle, plus `stale_disconnected` (the note names a node that
+  IS in use) and `unknown_disconnected` (it names a node the catalog does not have), the two
+  ways such notes rot. The graph gains `disconnected` (schema 2, additive).
+- `ariadne uses NAME`: which primitives' halves name something — the question `explain`
+  cannot answer, since `explain` says who *gives* a value, not who consumes one. Deliberately
+  textual (whole-word matches in code, comments dropped; it follows no indirection) and the
+  output says so, in plain text and as `"textual": true` in `--json`.
+- A `[pending]` entry carries `since`, the date it was recorded, and `check` prints each
+  entry's age (`conformance.pending_files` in the graph; the CLI computes the age, since a
+  pure Nix evaluation cannot know today's date). An entry without `since` is an error
+  (`compiler.pending_no_date`). A count alone reads as a score: one entry sat at
+  "1 pending, debt 0" for 157 days, with a debt that was true and meaningless, because the
+  metric did not apply to that file. Note: `debt = 0` stays legal — it is a real measurement
+  for a file that genuinely names no machine.
+
+### Fixed
+- A half asking for `inputs.<name>` that the instance does not pass is now a `catalog` error
+  naming the file, the input and where to add it (`compiler.unknown_input`), instead of a bare
+  missing-attribute error from Nix that mentions neither the curated list nor `flake.nix`. An
+  access guarded with `or` (`inputs.tool or "none"`) is defensive and valid when nothing is
+  passed, so it is not a requirement; a name used both ways is. The check is deliberately
+  conservative — only literal accesses, comments dropped — because a missed one leaves things
+  as they were while a false one would block a valid evaluation.
 
 - `merge = "keys"` for attribute-set slots (`attrsOf …`, `lazyAttrsOf …`, `attrs`;
   SPEC §2.2, §2.3, DESIGN §5): every layer adds its keys and, for each key, the nearest

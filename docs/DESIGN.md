@@ -697,3 +697,34 @@ behave differently from the same argument given to `ariadne`. So Ariadne says wh
 owns (`ariadne commands`), and nixctl forwards those commands as they are, arguments,
 output and exit code untouched. Each command has one owner and one behaviour,
 whichever name it is called by.
+
+## 18. Disconnecting is not deleting
+
+What stops being used leaves `use` and its code stays: its directory, its catalog entry, its
+declaration. That way it comes back in one line, and configuration that took effort to get
+right is not lost. The compiler already allowed this silently, and that was the problem: from
+outside, **a decision and an oversight look the same**. A node nobody uses may be something
+switched off on purpose last month or something left dangling a year ago, and there was no
+way to ask.
+
+So a disconnection is **declared**, under `[disconnected]` in the same file as `[pending]`
+and `[legacy]`:
+
+```toml
+[disconnected]
+mullvad = { since = "2026-12-26", why = "replaced by mullvad-browser" }
+```
+
+And so there is a verb that lists them, `ariadne disconnected`: what is kept to be reused has
+to be findable, or the reason for not deleting it is lost anyway. `check` suggests
+`unused_node` only for the ones nobody declared, so the warning does not fight the principle:
+it reports oversights, not decisions. It also checks the two ways these notes rot: one naming
+a node that **is** in use (`stale_disconnected`), and one naming something the catalog does
+not have (`unknown_disconnected`).
+
+The same reasoning applies to `[pending]` (§8): an entry carries `since`, and `check` prints
+its age. A count alone reads as a score — "1 pending, debt 0" reads as finished — and one
+entry sat like that for 157 days. Its debt was 0 and that was true: debt counts how often the
+file names a machine or a user, and its problem was not that, it was being outside the graph.
+A metric that does not apply does not yield zero, but it looks like it. The clock has no
+opinion: it says how long.

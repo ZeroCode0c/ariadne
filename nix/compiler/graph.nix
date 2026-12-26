@@ -6,6 +6,7 @@ let
   inherit (self) files M fileKinds fileOf setFile format catalog conformanceReport checkSets
     nodesOf diagnose setData load toContract graph isLegacy legacyEntry
     specSets specFilesOf nixDoc nixSpec
+    disconnectedRecorded pendingFileName
     roleSpec roleHolders;
 in
 {
@@ -85,15 +86,44 @@ in
       specFileList = lib.attrValues (lib.mapAttrs (_: x: x.spec_files) perHost)
         ++ concatMap (h: concatMap attrValues (map (x: x.spec_files) (attrValues perHost.${h}.user_values))) hosts
         ++ map (s: specFilesOf specSets.origins.${s}) (attrNames specSets.origins);
+      # Disconnected nodes (DESIGN §18): in the catalog, in use on no host and by no user.
+      # Disconnecting is not deleting, so this is expected — but a decision and an oversight
+      # look identical unless the decision is written down in [disconnected].
+      activeAnywhere = lib.unique (concatMap (h:
+        let hv = perHost.${h}; in
+        hv.active ++ concatMap (u: hv.user_values.${u}.active) hv.users) hosts);
+      declaredOf = n: disconnectedRecorded.${n} or null;
+      disconnectedNames = filter (n: !(elem n activeAnywhere)) (attrNames byName);
+      disconnected = map (n:
+        let d = declaredOf n; in {
+          name = n;
+          inherit (byName.${n}) kind;
+          declared = d != null;
+          since = if d == null then null else toString (d.since or "");
+          why = if d == null then null else toString (d.why or "");
+        }) disconnectedNames;
+      # A note that lies is worse than no note: one on a node that is in use, or on a name
+      # the catalog does not have, is the way these rot.
+      staleDisconnected = filter (n: elem n activeAnywhere) (attrNames disconnectedRecorded);
+      unknownDisconnected = filter (n: !(byName ? ${n})) (attrNames disconnectedRecorded);
       suggestions =
         concatMap (s: map (n: { code = "drop_member"; set = s; node = n; message = M "compiler.suggest_drop" { set = s; node = n; file = setFile s; }; }) (cutByAll s)) (attrNames cs.checked)
         ++ map (s: { code = "unused_set"; set = s; message = M "compiler.suggest_unused" { set = s; file = setFile s; }; })
-          (filter (s: usage.${s} == [ ] && !(lib.any (o: elem s cs.checked.${o}.use) (attrNames cs.checked))) (attrNames cs.checked));
+          (filter (s: usage.${s} == [ ] && !(lib.any (o: elem s cs.checked.${o}.use) (attrNames cs.checked))) (attrNames cs.checked))
+        ++ map (n: { code = "unused_node"; node = n;
+                     message = M "compiler.suggest_disconnected" { node = n; pending = toString pendingFileName; }; })
+          (filter (n: declaredOf n == null) disconnectedNames)
+        ++ map (n: { code = "stale_disconnected"; node = n;
+                     message = M "compiler.suggest_stale_disconnected" { node = n; pending = toString pendingFileName; }; })
+          staleDisconnected
+        ++ map (n: { code = "unknown_disconnected"; node = n;
+                     message = M "compiler.suggest_unknown_disconnected" { node = n; pending = toString pendingFileName; }; })
+          unknownDisconnected;
     in {
       # 2: wave 1 (legacy nodes, the Nix spec, roles). docs/graph.schema.json describes it.
       schema = 2;
       generator = "ariadne compiler";
-      inherit namespace files suggestions;
+      inherit namespace files suggestions disconnected;
       # Where the spec comes from (SPEC §2.6): the sources in use, and what the Nix one
       # gives each file (by its TOML path), so the CLI refuses to edit it in TOML.
       sources = lib.optional (lib.any (x: x.toml != null) specFileList) "toml" ++ lib.optional (nixSpec != null) "nix";

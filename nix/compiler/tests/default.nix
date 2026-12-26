@@ -1003,7 +1003,49 @@ let
     { name = "graph: who uses each set, a user who brings it too though the host has it"; ok = map (x: x.host + ":" + toString x.user) graph.sets.studio.used_by == [ "desktop:" "desktop:alice" "laptop:alice" ]; }
     { name = "graph: a user's own sets and use, per file"; ok = let a = graph.hosts.desktop.user_values.alice; in
         lib.elem "studio" a.own_sets && lib.elem "base" a.own_sets && a.use_by_file == { user = [ "studio" ]; "user@host" = [ ]; }; }
+    # A half may only ask for the inputs the instance passes (nix/compiler/default.nix).
+    # Nix alone would say only that an attribute is missing, naming neither the list nor
+    # flake.nix.
+    { name = "inputs: a half needing an input the instance does not pass is a catalog error";
+      ok = let c = mkWith { primitives = [ ./inputs/needsinput ]; } "en";
+               es = c.validateCatalog c.catalog;
+           in lib.any (e: e.code == "catalog" && lib.hasInfix "inputs.tool" e.message) es
+              && !(lib.any (e: lib.hasInfix "inputs.maybe" e.message) es); }
+    { name = "inputs: with the input passed, no error; the guarded one still needs nothing";
+      ok = let c = mkWith { primitives = [ ./inputs/needsinput ]; inputs.tool = "x"; } "en";
+           in c.validateCatalog c.catalog == [ ]; }
+    { name = "inputs: `inputs.x or default` alone is not a requirement";
+      ok = let c = mkWith { primitives = [ ./repo/modules/engine ]; } "en";
+           in c.askedInputs "{ inputs, ... }: { a = inputs.one or 1; b = inputs.two; }" == [ "two" ]; }
+    { name = "inputs: a name used both guarded and bare is still a requirement";
+      ok = let c = mkWith { primitives = [ ./repo/modules/engine ]; } "en";
+           in c.askedInputs "{ inputs, ... }: { a = inputs.one or 1; b = inputs.one; }" == [ "one" ]; }
+    { name = "inputs: a mention in a comment or behind a dot is not a requirement";
+      ok = let c = mkWith { primitives = [ ./repo/modules/engine ]; } "en";
+           in c.askedInputs "# inputs.commented\n{ self, ... }: { a = self.inputs.nested; }" == [ ]; }
     { name = "graph: an unused set is suggested"; ok = lib.any (s: s.code == "unused_set" && s.set == "old") graph.suggestions; }
+    # Disconnected nodes (DESIGN §18): in the catalog, in use nowhere. Disconnecting is not
+    # deleting, so the point is to tell a decision from an oversight.
+    { name = "disconnected: a node in use nowhere is listed, undeclared, and suggested";
+      ok = let g = (legacyConf ./repo/pending-legacy.toml).graph [ "desktop" "laptop" ];
+               d = lib.findFirst (x: x.name == "desktop-local") null g.disconnected;
+           in d != null && d.kind == "legacy" && !d.declared && d.since == null
+              && lib.any (x: x.code == "unused_node" && x.node == "desktop-local") g.suggestions; }
+    { name = "disconnected: declaring it keeps it listed with its date and reason, and stops the suggestion";
+      ok = let g = (legacyConf ./repo/disconnected.toml).graph [ "desktop" "laptop" ];
+               d = lib.findFirst (x: x.name == "desktop-local") null g.disconnected;
+           in d != null && d.declared && d.since == "2026-12-26"
+              && d.why == "replaced by the new engine"
+              && !(lib.any (x: x.code == "unused_node") g.suggestions); }
+    { name = "disconnected: a note on a node that IS in use is stale_disconnected";
+      ok = let g = (legacyConf ./repo/disconnected-stale.toml).graph [ "desktop" "laptop" ]; in
+        lib.any (x: x.code == "stale_disconnected" && x.node == "engine") g.suggestions
+        && !(lib.any (x: x.name == "engine") g.disconnected); }
+    { name = "disconnected: a note on a name the catalog does not have is unknown_disconnected";
+      ok = let g = (legacyConf ./repo/disconnected-unknown.toml).graph [ "desktop" "laptop" ]; in
+        lib.any (x: x.code == "unknown_disconnected" && x.node == "nope") g.suggestions; }
+    { name = "disconnected: a node active for a user only is not disconnected";
+      ok = let g = graph; in !(lib.any (x: x.name == "engine" || x.name == "tui") g.disconnected); }
     { name = "graph: no drop suggestion when only one user of the set cuts"; ok = !(lib.any (s: s.code == "drop_member") graph.suggestions); }
     # repo-drop: hosts one and two use kit → studio → {engine, base → tui}; base cuts
     # tui/aliases itself, studio cuts engine itself, and both hosts cut engine in their own file.
@@ -1049,7 +1091,10 @@ let
     { name = "conformance: a stale entry is an error"; ok = (confCodes ./repo/pending-stale.toml).errors == [ "conformance" ]; }
     { name = "conformance: a kind that is not one is an error"; ok = (confCodes ./repo/pending-kind.toml).errors == [ "conformance" ]; }
     { name = "conformance: files of primitives need no entry, and the summary counts them";
-      ok = ((withPending ./repo/pending.toml).graph [ "desktop" ]).conformance == { files = 7; in_primitives = 5; in_legacy = 0; pending = 2; debt = 2; by_kind = { glue = 1; program = 1; }; legacy = 0; legacy_debt = 0; }; }
+      ok = ((withPending ./repo/pending.toml).graph [ "desktop" ]).conformance == { files = 7; in_primitives = 5; in_legacy = 0; pending = 2; pending_files = [
+          { file = "legacy/glue.nix"; kind = "glue"; since = "2026-07-22"; }
+          { file = "legacy/shell.nix"; kind = "program"; since = "2026-07-22"; }
+        ]; debt = 2; by_kind = { glue = 1; program = 1; }; legacy = 0; legacy_debt = 0; }; }
     # --- legacy nodes in the fixture repo (DESIGN §12)
     { name = "legacy: a legacy node naming its host is not a leak, and desktop compiles with it";
       ok = let d = CL.diagnose ((CL.load "desktop") // { hostData = { users = [ "alice" ]; use = [ "studio" "desktop-local" ]; off = [ "tui/aliases" ]; }; }); in d.errors == [ ] && lib.elem "desktop-local" d.on; }
@@ -1064,7 +1109,14 @@ let
     { name = "legacy conformance: recorded, debt as recorded"; ok = legacyCodes ./repo/pending-legacy.toml == { errors = [ ]; warnings = 0; }; }
     { name = "legacy conformance: the summary counts legacy nodes and their debt";
       ok = ((legacyConf ./repo/pending-legacy.toml).graph [ "desktop" ]).conformance
-        == { files = 7; in_primitives = 5; in_legacy = 0; pending = 2; debt = 2; by_kind = { glue = 1; program = 1; }; legacy = 1; legacy_debt = 4; }; }
+        == { files = 7; in_primitives = 5; in_legacy = 0; pending = 2; pending_files = [
+          { file = "legacy/glue.nix"; kind = "glue"; since = "2026-07-22"; }
+          { file = "legacy/shell.nix"; kind = "program"; since = "2026-07-22"; }
+        ]; debt = 2; by_kind = { glue = 1; program = 1; }; legacy = 1; legacy_debt = 4; }; }
+    { name = "conformance: a pending entry without `since` is an error (the clock P4 adds)";
+      ok = let c = withPending ./repo/pending-nodate.toml;
+               es = (c.graph [ "desktop" ]).hosts.desktop.errors ++ (c.diagnose (c.load "desktop")).errors;
+           in lib.any (e: lib.hasInfix "since" (e.message or "")) es; }
     { name = "legacy conformance: an unrecorded legacy node is an error"; ok = (legacyCodes ./repo/pending.toml).errors == [ "conformance" ]; }
     { name = "legacy conformance: its debt going up is an error"; ok = (legacyCodes ./repo/pending-legacy-low.toml).errors == [ "conformance" ]; }
     { name = "legacy conformance: its debt going down warns to lower it"; ok = legacyCodes ./repo/pending-legacy-high.toml == { errors = [ ]; warnings = 1; }; }

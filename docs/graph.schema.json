@@ -164,6 +164,38 @@
         "$ref": "#/$defs/suggestion"
       }
     },
+    "disconnected": {
+      "description": "Nodes in the catalog that are in use on no machine of this graph and by no user of theirs (DESIGN \u00a718). Disconnecting is not deleting: the code and the catalog entry stay. `declared` says whether [disconnected] in the conformance file records the decision, with `since` (a date) and `why`; undeclared ones are also suggested as `unused_node`. Relative to the hosts the graph was built for.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "declared": {
+            "type": "boolean"
+          },
+          "since": {
+            "type": ["string", "null"]
+          },
+          "why": {
+            "type": ["string", "null"]
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "declared",
+          "since",
+          "why"
+        ],
+        "additionalProperties": false
+      }
+    },
     "conformance": {
       "$ref": "#/$defs/conformance"
     }
@@ -182,6 +214,7 @@
     "roles",
     "hosts",
     "suggestions",
+    "disconnected",
     "conformance"
   ],
   "additionalProperties": false,
@@ -1220,6 +1253,31 @@
             "message"
           ],
           "additionalProperties": false
+        },
+        {
+          "description": "A catalog node in use nowhere, whose disconnection nobody declared.",
+          "type": "object",
+          "properties": {
+            "code": {
+              "enum": [
+                "unused_node",
+                "stale_disconnected",
+                "unknown_disconnected"
+              ]
+            },
+            "node": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "node",
+            "message"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1234,6 +1292,30 @@
             "files": {
               "type": "integer",
               "minimum": 0
+            },
+            "pending_files": {
+              "description": "Each file recorded under [pending], with the kind it will become and the date it was recorded (`since`). The date is what lets a reader see how long it has been there: a count alone reads as a score.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "type": "string"
+                  },
+                  "since": {
+                    "type": ["string", "null"]
+                  }
+                },
+                "required": [
+                  "file",
+                  "kind",
+                  "since"
+                ],
+                "additionalProperties": false
+              }
             },
             "in_primitives": {
               "type": "integer",
@@ -1272,6 +1354,7 @@
             "in_primitives",
             "in_legacy",
             "pending",
+            "pending_files",
             "debt",
             "by_kind",
             "legacy",

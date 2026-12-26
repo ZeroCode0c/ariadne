@@ -240,6 +240,8 @@ user brings through their own `use`, even when the host brings them too.
 | `explain HOST P.S [--user U]` | the value and every layer, the winner marked ✓; for a `keys` map, key by key (each key's value and the layers that give it, the one that decides it marked ✓), then the layers that give no key | `{"schema":2,"host","user","primitive","slot","scope","merge","type","active","value","defined","layers"}` |
 | `diff --graphs A B [--host H]` | what changes from A to B, summary first (§1.7) | the diff document (§1.7) |
 | `diff REV1 [REV2] [--host H]` | the same between two revisions of the flake, or a revision and the working tree (§1.7) | the diff document with `revs` |
+| `uses NAME` | which primitives' halves name NAME: the reverse of `explain`, which says who *gives* a value. Textual on purpose — whole-word matches in code, comments dropped, no indirection followed — and the output says so | `{"schema":2,"name","textual","uses":[{"primitive","kind","file"}]}` |
+| `disconnected` | what is in the catalog and in use on no machine of the graph, declared or not, with the date it stopped, why, and its age (DESIGN §18) | `{"schema":2,"disconnected":[{"name","kind","declared","since","why"}]}` |
 | `commands` | the subcommands, one per line (§1.8) | `{"schema":2,"version","commands","cache"}` |
 
 A user-scope slot needs `--user` unless the machine hosts exactly one user.
@@ -964,7 +966,7 @@ everything it owns without keeping a list of its own:
 
 ```json
 {"schema": 2, "version": "0.1.0",
- "commands": ["graph", "check", "explain", "spec", "ops", "diff", "commands"],
+ "commands": ["graph", "check", "uses", "disconnected", "explain", "spec", "ops", "diff", "commands"],
  "spec_ops": ["set", "unset", "add", "remove", "attach", "detach", "off", "on",
               "new-set", "rm-set", "describe", "take", "untake"],
  "cache": {"graph": "/…/.cache/ariadne/graph.json", "rev": "/…/.cache/ariadne/rev/2"}}
@@ -1246,18 +1248,36 @@ Every other key is a `[primitive]` table of slot values.
   analysed: they are per machine on purpose, and counted as debt instead.
 - **Conformance** (when asked). Every `.nix` file under `conformance.modules` is
   part of a primitive or listed under `[pending]` in `conformance.pending` as
-  `"<path>" = { kind, debt }` (`kind`: a primitive or owned kind, `glue` or
+  `"<path>" = { kind, debt, since }` (`kind`: a primitive or owned kind, `glue` or
   `mixed`). `debt` = how often the file names `host` or `username` in code
-  (comments and attribute paths aside). Unlisted files, a higher debt than
-  recorded, unknown kinds and stale entries are errors; a lower debt warns to
-  record it. Files of a legacy node need no entry, and `legacy` is not a pending
+  (comments and attribute paths aside). `since` = the date it was recorded
+  (`YYYY-MM-DD`), which `check` turns into the entry's age: a count alone reads as a
+  score, and a metric that does not apply to a file still yields zero (DESIGN §18).
+  Unlisted files, a higher debt than recorded, a missing `since`, unknown kinds and
+  stale entries are errors; a lower debt warns to record it. `debt = 0` is legal: it is
+  a real measurement for a file that names no machine. Files of a legacy node need no entry, and `legacy` is not a pending
   kind. Each legacy node is recorded under `[legacy]` in the same file as
   `<node> = { debt }`, its debt being the lines of code of its files (lines with a
   letter, digit or `_` once `#` comments are cut: `{`, `];`, `{ ... }:` do not count);
   an unrecorded node, a higher debt than recorded and an entry for a node that is
   not legacy (or does not exist) are errors, a lower debt warns. Without
   `conformance`, a legacy node's debt is only shown (its catalog entry). The graph's
-  `conformance` sums it up.
+  `conformance` sums it up, with `pending_files` (each pending file, its kind and its
+  `since`) so the CLI can print ages — a pure Nix evaluation cannot know today's date.
+- **Disconnected nodes** (DESIGN §18). A node in the catalog that is in use on no machine
+  of the graph and by no user of theirs. Disconnecting is not deleting: `use` drops it and
+  its code and catalog entry stay, so it returns in one line. The decision is recorded
+  under `[disconnected]` in the same file as `[pending]`, as
+  `<node> = { since = "YYYY-MM-DD", why = "…" }`; `ariadne disconnected` lists them all,
+  declared or not, and `check` suggests `unused_node` only for the undeclared — a decision
+  and an oversight look identical otherwise. A note naming a node that is in use is
+  `stale_disconnected`; one naming a node the catalog does not have is
+  `unknown_disconnected`. The graph's `disconnected` carries it, relative to the hosts the
+  graph was built for.
+- **Inputs a half asks for**. A half sees only the inputs the instance passed (`inputs`);
+  asking for another is a `catalog` error naming the file, the input and where to add it.
+  An access guarded with `or` is not a requirement; a name used both guarded and bare is.
+  Only literal `inputs.<name>` accesses are seen, comments aside.
 
 ### 2.4 Messages
 

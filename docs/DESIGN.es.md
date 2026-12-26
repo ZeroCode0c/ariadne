@@ -718,3 +718,34 @@ interpretar se comportaría distinto que el mismo argumento dado a `ariadne`. As
 Ariadne dice lo que es suyo (`ariadne commands`), y nixctl reenvía esas órdenes tal
 cual, con los argumentos, la salida y el código de salida intactos. Cada orden tiene un
 dueño y un comportamiento, se llame con el nombre que se llame.
+
+## 18. Desconectar no es borrar
+
+Lo que se deja de usar sale de `use` y su código se queda: su directorio, su entrada en el
+catálogo, su declaración. Así vuelve con una línea, y la configuración que costó afinar no se
+pierde. El compilador ya lo permitía sin decir nada, y ahí estaba el problema: desde fuera,
+**una decisión y un olvido son idénticos**. Un nodo que nadie usa puede ser algo que se apagó
+a propósito el mes pasado o algo que se quedó colgando hace un año, y no había forma de
+preguntarlo.
+
+Por eso la desconexión se **declara**, en `[disconnected]` del mismo archivo donde viven
+`[pending]` y `[legacy]`:
+
+```toml
+[disconnected]
+mullvad = { since = "2026-12-26", why = "sustituida por mullvad-browser" }
+```
+
+Y por eso hay un verbo que las lista, `ariadne disconnected`: lo que se guarda para
+reutilizar hay que poder encontrarlo, o el motivo de no borrarlo se pierde igual. `check`
+sugiere `unused_node` solo para las que nadie declaró, así que el aviso no pelea contra el
+principio: avisa de los olvidos, no de las decisiones. Y comprueba las dos formas en que
+estas notas se pudren: una que nombre un nodo **que sí se usa** (`stale_disconnected`) y una
+que nombre algo que el catálogo no tiene (`unknown_disconnected`).
+
+El mismo razonamiento vale para `[pending]` (§8): una entrada lleva `since`, y `check`
+imprime su edad. Un recuento solo se lee como una nota —«1 pendiente, deuda 0» parece
+terminado— y una entrada estuvo así 157 días. Su deuda era 0 y era verdad: la deuda cuenta
+cuántas veces el archivo nombra un equipo o un usuario, y su problema no era ese, era estar
+fuera del grafo. Una métrica que no aplica no da cero, pero lo parece. El reloj no opina:
+dice cuánto lleva.

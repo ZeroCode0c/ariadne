@@ -1,0 +1,9 @@
+[pending]
+"legacy/shell.nix" = { kind = "program", debt = 2, since = "2026-07-22" }
+"legacy/glue.nix" = { kind = "glue", debt = 0, since = "2026-07-22" }
+
+[legacy]
+desktop-local = { debt = 4 }
+
+[disconnected]
+nope = { since = "2026-12-26", why = "there is no such node" }

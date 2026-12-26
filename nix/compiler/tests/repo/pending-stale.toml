@@ -1,4 +1,4 @@
 [pending]
-"legacy/shell.nix" = { kind = "program", debt = 2 }
-"legacy/glue.nix" = { kind = "glue", debt = 0 }
-"legacy/gone.nix" = { kind = "glue", debt = 0 }
+"legacy/shell.nix" = { kind = "program", debt = 2, since = "2026-07-22" }
+"legacy/glue.nix" = { kind = "glue", debt = 0, since = "2026-07-22" }
+"legacy/gone.nix" = { kind = "glue", debt = 0, since = "2026-07-22" }

@@ -1,11 +1,12 @@
 # Primitives: loading and normalizing declarations, the name analysis of their code, and the catalog's own checks.
 # A part of the compiler: see default.nix (how parts are joined) and docs/CONTRACT.md.
-{ lib, self, primitives, ... }:
+{ lib, self, primitives, inputs, ... }:
 let
-  inherit (builtins) attrNames concatMap elem filter head length;
+  inherit (builtins) attrNames concatMap elem filter head isList length;
   inherit (self) scopes kinds ownedKinds merges mapTypes reserved M err names relative checkWord
     normalizeSlot halvesOf levelOf normalizePrimitive nixFiles loadPrimitive catalog
-    mentions codeOf hardHome leakCheck leaks validateCatalog isLegacy legacyHalves legacyShape;
+    mentions codeOf hardHome leakCheck leaks validateCatalog isLegacy legacyHalves legacyShape
+    askedInputs unknownInputs;
 in
 {
   # Declarations. Unknown scope, kind or merge become null (keeping what was written).
@@ -64,6 +65,38 @@ in
     let code = codeOf text; in
     map (n: err "visibility" file (M "compiler.leak_name" { inherit file; name = n; })) (filter (mentions code) names)
     ++ lib.optional (hardHome code) (err "visibility" file (M "compiler.leak_home" { inherit file; }));
+  # Which flake inputs a file's code *needs*: a literal `inputs.<name>` that is not guarded
+  # by `or`. `inputs.tool or "none"` is defensive on purpose and valid when the instance
+  # passes nothing, so it does not count; a name accessed both ways does. Not
+  # `self.inputs.x` (the character before `inputs` may not be a dot) and not a mention in a
+  # comment (`codeOf` drops those). Deliberately conservative: it only sees literal
+  # accesses, so one built from a variable is invisible — a missed one leaves things as
+  # they were, while a false one would block a valid evaluation.
+  askedInputs = text:
+    let
+      code = codeOf text;
+      countOf = re: length (filter isList (builtins.split re code));
+      named = n: "(^|[^A-Za-z0-9_.])inputs\\.${lib.escapeRegex n}";
+      all = lib.unique (map (m: lib.elemAt m 1)
+        (filter isList (builtins.split "(^|[^A-Za-z0-9_.])inputs\\.([A-Za-z_][A-Za-z0-9_-]*)" code)));
+      uses = n: countOf (named n + "([^A-Za-z0-9_-]|$)");
+      guarded = n: countOf (named n + "[[:space:]]+or([^A-Za-z0-9_]|$)");
+    in
+    filter (n: uses n > guarded n) all;
+  # A half only ever sees the inputs the instance chose (`nix/compiler/default.nix`,
+  # `inputs`; `modules.nix` filters the rest out). Asking for one that is not there fails
+  # with a bare missing-attribute error that names neither the list nor flake.nix, so the
+  # compiler names both.
+  unknownInputs = cat: concatMap (p:
+    concatMap (f:
+      let file = relative f; in
+      map (n: err "catalog" file (M "compiler.unknown_input" {
+            inherit file; input = n; known = names (attrNames inputs);
+          }))
+        (filter (n: !(inputs ? ${n})) (askedInputs (builtins.readFile f)))
+    ) (filter builtins.isPath (p.sources or [ ]))
+  ) cat;
+
   # Legacy nodes are per machine on purpose (`legacyOf`): their files are debt, not leaks.
   leaks = { catalog, host, users }: concatMap (p:
     concatMap (f: leakCheck { file = relative f; text = builtins.readFile f; names = [ host ] ++ users; }) (p.sources or [ ])
@@ -113,5 +146,6 @@ in
         ++ legacyShape p;
     in
     map (n: err "catalog" "<catalog>" (M "compiler.duplicate" { name = n; })) repeated
-    ++ concatMap ofPrimitive cat;
+    ++ concatMap ofPrimitive cat
+    ++ unknownInputs cat;
 }

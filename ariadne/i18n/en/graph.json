@@ -1,6 +1,15 @@
 {
   "graph.cmd_graph": "show the configuration graph: machines, sets, primitives and their values",
   "graph.cmd_check": "check every machine's configuration spec (errors and warnings)",
+  "graph.cmd_disconnected": "list what is in the catalog and in use on no machine, and whether that was on purpose",
+  "graph.cmd_uses": "which primitives' halves name something (a package, an attribute): the question explain cannot answer",
+  "graph.uses_none": "no half names `{name}` in its code",
+  "graph.uses_title": "`{name}` is named in {n} file(s):",
+  "graph.uses_textual": "  (textual: whole-word matches in code, comments dropped; it does not follow indirection)",
+  "graph.disconnected_none": "nothing disconnected: every node in the catalog is in use somewhere",
+  "graph.disconnected_title": "disconnected ({n}): in the catalog, in use on no machine",
+  "graph.disconnected_since": "since {date} ({days} days)",
+  "graph.disconnected_undeclared": "not declared — if it is deliberate, record it under [disconnected]",
   "graph.cmd_explain": "explain where a slot's value comes from",
   "graph.cmd_spec": "edit the configuration spec (set, unset, add, remove, attach, detach, off, on)",
   "graph.op_set": "give a slot a value in a spec file",
@@ -101,6 +110,10 @@
   "graph.op_off": "cut a node, at any depth, for a machine, a user or a set",
   "graph.op_on": "undo a cut",
   "graph.conformance": "Conformance: {in_primitives} of {files} module files are primitives; {pending} pending ({kinds}), debt {debt} (it can only go down).",
+  "graph.pending_entry": "  pending: {file} ({kind}, {age})",
+  "graph.pending_age": "since {date} — {days} days",
+  "graph.pending_since_raw": "since {date}",
+  "graph.pending_no_date": "no date recorded",
   "graph.conformance_legacy": {
     "one": "Legacy: {legacy} node mounted as it is ({in_legacy} of the module files), debt {debt} lines of code (it can only go down).",
     "other": "Legacy: {legacy} nodes mounted as they are ({in_legacy} of the module files), debt {debt} lines of code (it can only go down)."

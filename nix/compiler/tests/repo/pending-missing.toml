@@ -1,2 +1,2 @@
 [pending]
-"legacy/shell.nix" = { kind = "program", debt = 2 }
+"legacy/shell.nix" = { kind = "program", debt = 2, since = "2026-07-22" }

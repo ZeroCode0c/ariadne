@@ -56,7 +56,7 @@ if twice != [ ] then
 else
 {
   inherit (self) catalog diagnose resolve validateCatalog wrap nixosModule homeModule graph load debtOf leakCheck
-    legacyDebtOf;
+    legacyDebtOf askedInputs;
   # A declaration as the compiler reads it (what `catalog` holds), for tests and tools.
   declare = self.normalizePrimitive;
 

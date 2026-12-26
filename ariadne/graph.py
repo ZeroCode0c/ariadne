@@ -21,6 +21,7 @@ import sys
 import tempfile
 import tomllib
 from contextlib import contextmanager, nullcontext
+from datetime import date
 from pathlib import Path
 
 from . import ops as ops_, tomledit
@@ -251,6 +252,21 @@ def _conformance(doc) -> list[str]:
     kinds = ", ".join(f"{k} {n}" for k, n in sorted(c.get("by_kind", {}).items()))
     lines = [t("graph.conformance", files=c["files"], in_primitives=c["in_primitives"], pending=c["pending"],
                debt=c["debt"], kinds=kinds or "-")]
+    # Each pending file with its age. A count alone reads as a score, and a score of
+    # "1 pending, debt 0" reads as finished: one entry sat there 157 days looking exactly
+    # like that. The clock is the point (P4).
+    today = date.today()
+    for e in sorted(c.get("pending_files", []), key=lambda e: (e.get("since") or "", e["file"])):
+        since = e.get("since")
+        age = ""
+        if since:
+            try:
+                age = t("graph.pending_age", date=since, days=(today - date.fromisoformat(since)).days)
+            except ValueError:
+                age = t("graph.pending_since_raw", date=since)
+        else:
+            age = t("graph.pending_no_date")
+        lines.append(t("graph.pending_entry", file=e["file"], kind=e.get("kind", "-"), age=age))
     # Legacy nodes (SPEC §2.2): only said when there are some, or files they are made of.
     if c.get("legacy") or c.get("in_legacy"):
         lines.append(t("graph.conformance_legacy", n=c.get("legacy", 0), legacy=c.get("legacy", 0),
@@ -447,6 +463,94 @@ def _check_cmd(args) -> int:
         for line in _suggestions(doc) + _conformance(doc):
             print(line)
     return 0 if ok else 1
+
+
+def _code_only(text: str) -> str:
+    """The text without `#` comments, the way the compiler's `codeOf` reads a half."""
+    return "\n".join(line.split("#", 1)[0] for line in text.splitlines())
+
+
+def _uses_cmd(args) -> int:
+    """Which halves name something: the question `explain` cannot answer.
+
+    `explain` says who *gives* a value. The opposite — who *consumes* this — had no verb,
+    and the answer decides whether a thing can be moved: before dropping a global override
+    of `python3`, what mattered was which halves actually used it. `grep` finds the text but
+    does not attribute it to a primitive, which is the part that turns a list of files into
+    an answer.
+
+    Textual and deliberately shallow: it matches the name as a whole word in code (comments
+    dropped), so it neither understands Nix nor follows indirection. Treat it as a lead.
+    """
+    cfg = load_config(args.flake)
+    doc = evaluate(cfg)
+    root = Path(cfg.repo)
+    # A whole word, but a leading dot is how a package is written (`pkgs.ripgrep`), so it
+    # must NOT block the match — only another name character does.
+    word = re.compile(r"(?<![A-Za-z0-9_\-])" + re.escape(args.name) + r"(?![A-Za-z0-9_\-])")
+    rows = []
+    for p in doc.get("catalog", []):
+        rel = p.get("path")
+        if not rel:
+            continue
+        base = root / rel
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*.nix")):
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if word.search(_code_only(text)):
+                rows.append({"primitive": p["name"], "kind": p.get("kind") or "",
+                             "file": str(f.relative_to(root))})
+    if args.json:
+        emit({"schema": SCHEMA, "name": args.name, "textual": True, "uses": rows})
+        return 0
+    if not rows:
+        print(t("graph.uses_none", name=args.name))
+        return 0
+    print(t("graph.uses_title", name=args.name, n=len(rows)))
+    pw = max(len(r["primitive"]) for r in rows)
+    kw = max(len(r["kind"]) for r in rows)
+    for r in rows:
+        print(f"  {r['file']}  ({r['primitive']:<{pw}} {r['kind']:<{kw}})")
+    print(t("graph.uses_textual"))
+    return 0
+
+
+def _disconnected_cmd(args) -> int:
+    """What is in the catalog and in use on no machine, and whether that was on purpose.
+
+    Disconnecting is not deleting (DESIGN §18): a node leaves `use` and its code and its
+    catalog entry stay, so it can come back. The cost is that a decision and an oversight
+    look identical — unless the decision is written under [disconnected]. This lists both,
+    the undeclared ones first, because those are the ones to look at.
+    """
+    doc = evaluate(load_config(args.flake))
+    rows = doc.get("disconnected", [])
+    if args.json:
+        emit({"schema": SCHEMA, "disconnected": rows})
+        return 0
+    if not rows:
+        print(t("graph.disconnected_none"))
+        return 0
+    name_w = max(len(r["name"]) for r in rows)
+    kind_w = max(len(r.get("kind") or "") for r in rows)
+    today = date.today()
+    print(t("graph.disconnected_title", n=len(rows)))
+    for r in sorted(rows, key=lambda r: (bool(r.get("declared")), r["name"])):
+        since, why = r.get("since") or "", r.get("why") or ""
+        when = since or "—"
+        if since:
+            try:
+                when = t("graph.disconnected_since", date=since,
+                         days=(today - date.fromisoformat(since)).days)
+            except ValueError:  # not a date: show it as written rather than hide it
+                when = since
+        print(f"  {r['name']:<{name_w}}  {(r.get('kind') or ''):<{kind_w}}  {when}"
+              + (f"  {why}" if why else f"  {t('graph.disconnected_undeclared')}"))
+    return 0
 
 
 def _explain_cmd(args) -> int:
@@ -1651,6 +1755,15 @@ def register(sub) -> None:
     c = sub.add_parser("check", help=t("graph.cmd_check"))
     c.add_argument("--json", action="store_true")
     c.set_defaults(func=_check_cmd)
+
+    u = sub.add_parser("uses", help=t("graph.cmd_uses"))
+    u.add_argument("name", metavar="NAME")
+    u.add_argument("--json", action="store_true")
+    u.set_defaults(func=_uses_cmd)
+
+    d = sub.add_parser("disconnected", help=t("graph.cmd_disconnected"))
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(func=_disconnected_cmd)
 
     e = sub.add_parser("explain", help=t("graph.cmd_explain"))
     e.add_argument("host")

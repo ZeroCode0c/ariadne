@@ -82,6 +82,7 @@
   }
  ],
  "conformance": null,
+ "disconnected": [],
  "files": {
   "host": "hosts/{host}/host.toml",
   "set": "sets/{set}.toml",

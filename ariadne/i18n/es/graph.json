@@ -1,6 +1,15 @@
 {
   "graph.cmd_graph": "muestra el grafo de configuración: equipos, conjuntos, primitivas y sus valores",
   "graph.cmd_check": "revisa la especificación de cada equipo (errores y avisos)",
+  "graph.cmd_disconnected": "lista lo que está en el catálogo y no usa ningún equipo, y si fue a propósito",
+  "graph.cmd_uses": "qué mitades de primitivas nombran algo (un paquete, un atributo): la pregunta que explain no contesta",
+  "graph.uses_none": "ninguna mitad nombra `{name}` en su código",
+  "graph.uses_title": "`{name}` se nombra en {n} archivo(s):",
+  "graph.uses_textual": "  (textual: coincidencias de palabra entera en el código, sin comentarios; no sigue indirecciones)",
+  "graph.disconnected_none": "nada desconectado: todos los nodos del catálogo se usan en algún sitio",
+  "graph.disconnected_title": "desconectados ({n}): en el catálogo, sin usar en ningún equipo",
+  "graph.disconnected_since": "desde {date} ({days} días)",
+  "graph.disconnected_undeclared": "sin declarar — si es a propósito, anótalo en [disconnected]",
   "graph.cmd_explain": "explica de dónde sale el valor de un hueco",
   "graph.cmd_spec": "edita la especificación (set, unset, add, remove, attach, detach, off, on)",
   "graph.op_set": "da un valor a un hueco en un archivo de especificación",
@@ -101,6 +110,10 @@
   "graph.op_off": "corta un nodo, a cualquier profundidad, para un equipo, un usuario o un conjunto",
   "graph.op_on": "deshace un corte",
   "graph.conformance": "Conformidad: {in_primitives} de {files} archivos de módulos son primitivas; {pending} pendientes ({kinds}), deuda {debt} (solo puede bajar).",
+  "graph.pending_entry": "  pendiente: {file} ({kind}, {age})",
+  "graph.pending_age": "desde {date} — {days} días",
+  "graph.pending_since_raw": "desde {date}",
+  "graph.pending_no_date": "sin fecha anotada",
   "graph.conformance_legacy": {
     "one": "Heredado: {legacy} nodo montado tal cual ({in_legacy} de los archivos de módulos), deuda {debt} líneas de código (solo puede bajar).",
     "other": "Heredado: {legacy} nodos montados tal cual ({in_legacy} de los archivos de módulos), deuda {debt} líneas de código (solo puede bajar)."

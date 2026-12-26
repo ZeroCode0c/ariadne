@@ -778,7 +778,7 @@
   },
   {
    "code": "unused_node",
-   "message": "`desktop-local` is in the catalog but in use on no host: if that is deliberate, record it under [disconnected] in pending-legacy.toml (`desktop-local = {{ since = \"YYYY-MM-DD\", why = \"…\" }}`), so a decision stops looking like an oversight",
+   "message": "`desktop-local` is in the catalog but in use on no host: if that is deliberate, record it under [disconnected] in pending-legacy.toml (`desktop-local = { since = \"YYYY-MM-DD\", why = \"…\" }`), so a decision stops looking like an oversight",
    "node": "desktop-local"
   }
  ]
